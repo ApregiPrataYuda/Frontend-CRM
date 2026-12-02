@@ -627,6 +627,17 @@ const routes = [
         }
       },
 
+      {
+        path: 'planning-visits',
+        name: 'Planning Visits',
+        component: () =>
+          import('@/views/admin/planningVisits/visitPlanning.vue'),
+        meta: {
+          role: [3], title: 'Planning Visits'
+        }
+      },
+        
+
       // {
       //   path: 'reports-manager',
 

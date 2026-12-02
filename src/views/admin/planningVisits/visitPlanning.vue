@@ -1,0 +1,340 @@
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import { useToast } from 'vue-toastification'
+import AppModal from '@/components/AppModal.vue'
+import { useVisitPlanningStore } from '@/stores/visitPlanningStore'
+
+const toast = useToast()
+const store = useVisitPlanningStore()
+
+onMounted(async () => {
+  const r = await store.fetchSales()
+  if (!r.ok) toast.error(r.message)
+  reload()
+})
+
+async function reload() {
+  const r = await store.fetchVisits()
+  if (!r.ok) toast.error(r.message)
+}
+
+const selectedSales = computed(() => store.sales.find(s => s.id === store.salesId))
+
+// Dropdown sales dikelompokkan per atasan: "Bawahan Yono" -> Joni, Budi ...
+const salesGroups = computed(() => {
+  const g = {}
+  for (const s of store.sales) (g[s.is_me ? 'Saya' : (s.label || 'Tanpa atasan')] ||= []).push(s)
+  return Object.entries(g).sort(([a], [b]) => (a === 'Saya' ? -1 : b === 'Saya' ? 1 : a.localeCompare(b)))
+})
+
+// Daftar dikelompokkan per tanggal
+const groups = computed(() => {
+  const g = {}
+  for (const v of store.visits) {
+    const k = (v.planned_at || v.start_at || '').slice(0, 10)
+    ;(g[k] ||= []).push(v)
+  }
+  return Object.entries(g).sort(([a], [b]) => a.localeCompare(b))
+})
+const dayLabel = d => new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })
+const statusClass = s => ({ planned: 'st-planned', in_progress: 'st-progress', completed: 'st-done', cancelled: 'st-cancel' }[s] || 'st-planned')
+
+function shiftWeek(n) {
+  const f = new Date(store.from); f.setDate(f.getDate() + 7 * n)
+  const t = new Date(store.to); t.setDate(t.getDate() + 7 * n)
+  store.from = store.ymd(f); store.to = store.ymd(t); reload()
+}
+
+// ── FORM CREATE PLAN ──
+const showForm = ref(false)
+const form = ref({})
+const custSearch = ref('')
+const custOpts = ref([])
+const options = ref(null)
+let custTimer = null
+
+function openForm() {
+  if (!store.salesId) return toast.error('Pilih sales dulu')
+  const d = new Date(Date.now() + 86400000)
+  form.value = {
+    partner: null, date: store.ymd(d), start: '09:00', end: '10:00', visit_type: 'meeting', branch_id: null, contact_id: null,
+    agendas: [{ ref_type: 'new_visit', ref_number: '', description: '' }],
+  }
+  custSearch.value = ''; custOpts.value = []; options.value = null
+  showForm.value = true
+  loadCustomers()
+}
+
+function loadCustomers() {
+  clearTimeout(custTimer)
+  custTimer = setTimeout(async () => { custOpts.value = await store.searchCustomers(custSearch.value) }, 350)
+}
+
+async function chooseCustomer(c) {
+  form.value.partner = c
+  form.value.branch_id = null
+  form.value.contact_id = null
+  options.value = await store.formOptions(c.id)
+}
+
+function addAgenda() { if (form.value.agendas.length < 10) form.value.agendas.push({ ref_type: 'new_visit', ref_number: '', description: '' }) }
+function removeAgenda(i) { form.value.agendas.splice(i, 1) }
+
+async function save() {
+  const f = form.value
+  if (!f.partner) return toast.error('Pilih customer')
+  if (!f.date || !f.start) return toast.error('Isi tanggal & jam')
+  if (f.end && f.end <= f.start) return toast.error('Jam selesai harus setelah jam mulai')
+  for (const a of f.agendas) if (a.ref_type !== 'new_visit' && !a.ref_number) return toast.error('Ref Number wajib untuk agenda selain New Visit')
+
+  const r = await store.create({
+    partner_id: f.partner.id,
+    planned_at: `${f.date} ${f.start}:00`,
+    planned_end_at: f.end ? `${f.date} ${f.end}:00` : undefined,
+    visit_type: f.visit_type,
+    branch_id: f.branch_id || undefined,
+    contact_id: f.contact_id || undefined,
+    agendas: f.agendas.map(a => ({
+      ref_type: a.ref_type,
+      ref_number: a.ref_type === 'new_visit' ? undefined : a.ref_number,
+      description: a.description || undefined,
+      contact_ids: f.contact_id ? [f.contact_id] : undefined,
+    })),
+  })
+  if (!r.ok) return toast.error(r.message)
+  showForm.value = false
+  r.conflicts?.length ? toast.warning(r.message) : toast.success(`${r.message} Notifikasi dikirim ke ${selectedSales.value?.name ?? 'sales'}.`)
+}
+
+// ── CANCEL ──
+const showCancel = ref(false)
+const cancelTarget = ref(null)
+const cancelRemark = ref('')
+const rescheduleDate = ref('')
+function openCancel(v) { cancelTarget.value = v; cancelRemark.value = ''; rescheduleDate.value = ''; showCancel.value = true }
+async function doCancel() {
+  if (!cancelRemark.value.trim()) return toast.error('Alasan pembatalan wajib diisi')
+  const r = await store.cancel(cancelTarget.value.id, cancelRemark.value.trim(), rescheduleDate.value || null)
+  showCancel.value = false
+  r.ok ? toast.success(r.message) : toast.error(r.message)
+}
+</script>
+
+<template>
+  <div class="h-100 d-flex flex-column visit-planning">
+    <!-- ── BREADCRUMB ── -->
+    <div class="breadcrumb-card mb-2">
+      <div class="breadcrumb-left">
+        <h4 class="breadcrumb-title"><font-awesome-icon icon="calendar" /> Visit Planning</h4>
+        <div class="breadcrumb-path">
+          <span class="breadcrumb-item"><font-awesome-icon icon="house" /> Dashboard</span>
+          <font-awesome-icon icon="chevron-right" class="breadcrumb-separator" />
+          <span class="breadcrumb-item active">Visit Planning</span>
+        </div>
+      </div>
+      <button class="btn-toolbar btn-purple" :disabled="!store.salesId" @click="openForm">
+        <font-awesome-icon icon="plus" /> Buat Visit Plan
+      </button>
+    </div>
+
+    <!-- ── FILTER ── -->
+    <div class="controls-card">
+      <div class="controls-row">
+        <div class="controls-left">
+          <select v-model="store.salesId" class="form-select-sm sales-select" @change="reload">
+            <option v-if="!store.sales.length" :value="null">Tidak ada sales</option>
+            <optgroup v-for="[label, list] in salesGroups" :key="label" :label="label">
+              <option v-for="s in list" :key="s.id" :value="s.id">{{ s.name }}{{ s.is_me ? ' (saya)' : '' }}</option>
+            </optgroup>
+          </select>
+          <span v-if="selectedSales && !selectedSales.is_me" class="manager-chip">
+            <font-awesome-icon icon="user" /> {{ selectedSales.label }}
+          </span>
+          <button class="btn-icon" title="Minggu sebelumnya" @click="shiftWeek(-1)"><font-awesome-icon icon="chevron-left" /></button>
+          <input v-model="store.from" type="date" class="form-select-sm" @change="reload" />
+          <span class="td-muted">s/d</span>
+          <input v-model="store.to" type="date" class="form-select-sm" @change="reload" />
+          <button class="btn-icon" title="Minggu berikutnya" @click="shiftWeek(1)"><font-awesome-icon icon="chevron-right" /></button>
+          <select v-model="store.status" class="form-select-sm" @change="reload">
+            <option value="">Semua status</option>
+            <option value="planned">New</option>
+            <option value="in_progress">Checked-in</option>
+            <option value="completed">Done</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+        </div>
+        <span class="td-muted">{{ store.visits.length }} visit</span>
+      </div>
+    </div>
+
+    <!-- ── DAFTAR PER TANGGAL ── -->
+    <div class="list-card flex-grow-1 overflow-auto mb-3">
+      <div v-if="store.loading" class="td-center"><div class="spinner-custom"></div></div>
+      <div v-else-if="!store.sales.length" class="td-center">Tidak ada sales bawahan yang bisa direncanakan.</div>
+      <div v-else-if="!store.visits.length" class="td-center">
+        <font-awesome-icon icon="inbox" size="2x" /><div class="mt-2">Belum ada visit di periode ini.</div>
+      </div>
+
+      <template v-else>
+        <div v-for="[day, items] in groups" :key="day" class="day-group">
+          <div class="day-title">{{ dayLabel(day) }} <span class="td-muted">· {{ items.length }} visit</span></div>
+          <div v-for="v in items" :key="v.id" class="visit-row" :class="{ overdue: v.is_overdue }">
+            <div class="time">{{ store.fmtTime(v.start_at) }}<span v-if="v.end_at" class="td-muted"> – {{ store.fmtTime(v.end_at) }}</span></div>
+            <div class="info">
+              <div class="v-title">{{ v.customer?.name }} <span v-if="v.customer?.is_lead" class="lead-chip">Lead</span></div>
+              <div class="td-muted">{{ v.title || '-' }}<span v-if="v.city"> · {{ v.city }}</span><span v-if="v.agenda_count"> · {{ v.agenda_count }} agenda</span></div>
+              <div v-if="v.is_overdue" class="overdue-text">Terlewat, belum dikunjungi</div>
+            </div>
+            <span class="status-chip" :class="statusClass(v.status)">{{ v.status_label }}</span>
+            <button v-if="v.status === 'planned'" class="btn-link danger" @click="openCancel(v)">Batalkan</button>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- ── MODAL BUAT PLAN ── -->
+    <AppModal :show="showForm" :title="`Buat Visit Plan · ${selectedSales?.name ?? ''}${selectedSales?.manager ? ' (' + selectedSales.label + ')' : ''}`" icon="calendar" size="lg" @close="showForm = false">
+      <div class="form-grid">
+        <div class="full">
+          <label class="form-label">Customer <span class="req">*</span></label>
+          <div v-if="form.partner" class="chosen">
+            <span class="sales-chip current">{{ form.partner.name }}</span>
+            <span class="td-muted">{{ form.partner.customer_code }} · {{ form.partner.city }}</span>
+            <button class="btn-link" @click="form.partner = null; options = null">Ganti</button>
+          </div>
+          <template v-else>
+            <input v-model="custSearch" class="form-input" placeholder="Cari customer milik sales ini..." @input="loadCustomers" />
+            <div class="drop-scroll">
+              <div v-if="!custOpts.length" class="td-muted" style="padding:8px">Tidak ada customer. Pastikan customer sudah di-assign ke sales.</div>
+              <button v-for="c in custOpts" :key="c.id" class="drop-item" @click="chooseCustomer(c)">
+                {{ c.name }} <span class="td-muted">· {{ c.customer_code || '-' }} · {{ c.city || '' }}</span>
+              </button>
+            </div>
+          </template>
+        </div>
+
+        <div><label class="form-label">Tanggal <span class="req">*</span></label><input v-model="form.date" type="date" class="form-input" /></div>
+        <div class="two">
+          <div><label class="form-label">Mulai <span class="req">*</span></label><input v-model="form.start" type="time" class="form-input" /></div>
+          <div><label class="form-label">Selesai</label><input v-model="form.end" type="time" class="form-input" /></div>
+        </div>
+
+        <div>
+          <label class="form-label">Jenis kunjungan</label>
+          <select v-model="form.visit_type" class="form-input">
+            <option v-for="t in (options?.types ?? [{ key: 'meeting', label: 'Meeting' }])" :key="t.key" :value="t.key">{{ t.label }}</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label">Alamat kunjungan</label>
+          <select v-model="form.branch_id" class="form-input" :disabled="!options">
+            <option v-for="a in (options?.addresses ?? [])" :key="a.id ?? 'main'" :value="a.id">{{ a.name }} — {{ a.address }}</option>
+          </select>
+        </div>
+        <div class="full">
+          <label class="form-label">Kontak</label>
+          <select v-model="form.contact_id" class="form-input" :disabled="!options">
+            <option :value="null">— tanpa kontak —</option>
+            <option v-for="c in (options?.contacts ?? [])" :key="c.id" :value="c.id">{{ c.name }}<template v-if="c.function"> · {{ c.function }}</template></option>
+          </select>
+        </div>
+
+        <div class="full">
+          <div class="agenda-head">
+            <label class="form-label">Agenda</label>
+            <button class="btn-link" :disabled="form.agendas?.length >= 10" @click="addAgenda">+ Tambah agenda</button>
+          </div>
+          <div v-for="(a, i) in form.agendas" :key="i" class="agenda-row">
+            <select v-model="a.ref_type" class="form-input">
+              <option v-for="t in (options?.ref_types ?? [{ key: 'new_visit', label: 'New Visit' }])" :key="t.key" :value="t.key">{{ t.label }}</option>
+            </select>
+            <input v-if="a.ref_type !== 'new_visit'" v-model="a.ref_number" class="form-input" placeholder="Ref Number (mis. MYE/SO/2026/00054)" />
+            <input v-model="a.description" class="form-input" :maxlength="options?.description_max ?? 300" placeholder="Tujuan / catatan untuk sales" />
+            <button v-if="form.agendas.length > 1" class="btn-link danger" @click="removeAgenda(i)">Hapus</button>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn-toolbar btn-outline-purple" @click="showForm = false">Batal</button>
+        <button class="btn-toolbar btn-purple" :disabled="store.saving" @click="save">
+          <font-awesome-icon v-if="store.saving" icon="spinner" spin /><font-awesome-icon v-else icon="floppy-disk" /> Simpan
+        </button>
+      </template>
+    </AppModal>
+
+    <!-- ── MODAL BATAL ── -->
+    <AppModal :show="showCancel" title="Batalkan Visit Plan" icon="ban" size="sm" @close="showCancel = false">
+      <p class="td-muted">{{ cancelTarget?.customer?.name }} · {{ store.fmtDateTime(cancelTarget?.planned_at) }}</p>
+      <label class="form-label">Alasan <span class="req">*</span></label>
+      <textarea v-model="cancelRemark" rows="3" maxlength="300" class="form-input"></textarea>
+      <label class="form-label mt-2">Jadwalkan ulang (opsional)</label>
+      <input v-model="rescheduleDate" type="date" class="form-input" />
+      <template #footer>
+        <button class="btn-toolbar btn-outline-purple" @click="showCancel = false">Tutup</button>
+        <button class="btn-toolbar btn-danger" :disabled="store.saving" @click="doCancel"><font-awesome-icon icon="ban" /> Batalkan</button>
+      </template>
+    </AppModal>
+  </div>
+</template>
+
+<style scoped>
+.visit-planning { --text-muted: #64748b; }
+.breadcrumb-card, .controls-card, .list-card { background: var(--bg-card); border-radius: 10px; box-shadow: 0 1px 3px var(--shadow-color); }
+.breadcrumb-card { padding: 16px 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.breadcrumb-left { display: flex; flex-direction: column; gap: 6px; }
+.breadcrumb-title { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 1.1rem; font-weight: 800; color: var(--text-primary); }
+.breadcrumb-title svg { color: #6366f1; }
+.breadcrumb-path { display: flex; align-items: center; gap: 8px; }
+.breadcrumb-item { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--text-muted); }
+.breadcrumb-item.active { color: #6366f1; font-weight: 700; }
+.breadcrumb-separator { font-size: 0.7rem; color: var(--text-muted); opacity: 0.6; }
+.controls-card { padding: 12px 16px; margin-bottom: 12px; }
+.controls-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.controls-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.form-select-sm { padding: 7px 10px; border: 1px solid var(--border-main); border-radius: 8px; background: var(--bg-input); color: var(--text-primary); font-size: 0.83rem; }
+.sales-select { min-width: 220px; }
+.manager-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 99px; background: rgba(99,102,241,0.08); color: #4f46e5; font-size: 0.78rem; font-weight: 600; }
+.btn-icon { padding: 6px 10px; border: 1px solid var(--border-main); border-radius: 8px; background: var(--bg-input); color: var(--text-primary); cursor: pointer; }
+.btn-toolbar { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: none; border-radius: 8px; font-size: 0.83rem; font-weight: 600; cursor: pointer; }
+.btn-toolbar:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-purple { background: #6366f1; color: #fff; }
+.btn-danger { background: #ef4444; color: #fff; }
+.btn-outline-purple { background: transparent; color: #6366f1; border: 1px solid #6366f1; }
+.btn-link { padding: 0; border: none; background: none; color: #6366f1; font-size: 0.8rem; font-weight: 600; cursor: pointer; text-decoration: underline; white-space: nowrap; }
+.btn-link.danger { color: #ef4444; }
+.btn-link:disabled { opacity: 0.4; }
+.list-card { padding: 8px 16px; }
+.day-group + .day-group { margin-top: 10px; }
+.day-title { padding: 10px 0 6px; font-weight: 800; font-size: 0.85rem; color: var(--text-primary); border-bottom: 1px solid var(--border-main); }
+.visit-row { display: grid; grid-template-columns: 120px 1fr auto auto; gap: 14px; align-items: center; padding: 12px 6px; border-bottom: 1px solid var(--border-main); }
+.visit-row:hover { background: var(--bg-nav-hover); }
+.visit-row.overdue { background: rgba(239,68,68,0.04); }
+.time { font-weight: 700; color: var(--text-primary); font-size: 0.86rem; }
+.v-title { font-weight: 700; color: var(--text-primary); }
+.lead-chip { margin-left: 6px; padding: 1px 8px; border-radius: 99px; font-size: 0.68rem; background: rgba(245,158,11,0.15); color: #b45309; }
+.overdue-text { font-size: 0.75rem; color: #ef4444; font-weight: 600; margin-top: 2px; }
+.status-chip { padding: 2px 10px; border-radius: 99px; font-size: 0.72rem; font-weight: 700; white-space: nowrap; }
+.st-planned { background: rgba(99,102,241,0.12); color: #4f46e5; }
+.st-progress { background: rgba(245,158,11,0.15); color: #b45309; }
+.st-done { background: rgba(22,163,74,0.15); color: #15803d; }
+.st-cancel { background: rgba(100,116,139,0.15); color: #475569; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+.form-grid .full { grid-column: 1 / -1; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.form-label { display: block; margin-bottom: 6px; font-size: 0.82rem; font-weight: 600; color: var(--text-primary); }
+.req { color: #ef4444; }
+.form-input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border-main); border-radius: 8px; background: var(--bg-input); color: var(--text-primary); font-size: 0.85rem; outline: none; }
+.chosen { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sales-chip { display: inline-block; padding: 3px 10px; border-radius: 6px; font-size: 0.8rem; font-weight: 600; }
+.sales-chip.current { background: rgba(99,102,241,0.08); color: #4f46e5; border: 1px solid rgba(99,102,241,0.25); }
+.drop-scroll { max-height: 200px; overflow-y: auto; margin-top: 6px; border: 1px solid var(--border-main); border-radius: 8px; }
+.drop-item { width: 100%; text-align: left; padding: 7px 10px; border: none; background: none; color: var(--text-primary); font-size: 0.83rem; cursor: pointer; }
+.drop-item:hover { background: var(--bg-nav-hover); }
+.agenda-head { display: flex; justify-content: space-between; align-items: center; }
+.agenda-row { display: grid; grid-template-columns: 160px 1fr 1.4fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+.td-center { text-align: center; padding: 40px; color: var(--text-muted); }
+.td-muted { color: var(--text-muted); font-size: 0.8rem; }
+.spinner-custom { width: 32px; height: 32px; margin: auto; border: 3px solid var(--border-main); border-top-color: #6366f1; border-radius: 50%; animation: spin 0.7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 900px) { .form-grid, .agenda-row, .visit-row { grid-template-columns: 1fr; } }
+</style>
