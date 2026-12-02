@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useToast } from 'vue-toastification'
 import AppModal from '@/components/AppModal.vue'
 import { useVisitPlanningStore } from '@/stores/visitPlanningStore'
+import api from '@/services/api'
 
 const toast = useToast()
 const store = useVisitPlanningStore()
@@ -131,6 +132,32 @@ function openForm() {
 }
 
 // ── UBAH PLAN (status New) ──
+// Dipanggil langsung lewat api (tidak bergantung versi store).
+const apiErr = (e, fb) => {
+  const r = e?.response?.data
+  const first = r?.errors && typeof r.errors === 'object' ? Object.values(r.errors).flat().find(x => typeof x === 'string') : null
+  return first || r?.message || e?.message || fb
+}
+async function loadDetail(id) {
+  try {
+    return (await api.get(`/mobile/visits/${id}`)).data?.data ?? null
+  } catch (e) {
+    toast.error(apiErr(e, 'Gagal memuat visit'))
+    return null
+  }
+}
+async function updatePlan(id, payload) {
+  store.saving = true
+  try {
+    const res = await api.put(`/mobile/visits/${id}`, payload)
+    await store.fetchVisits()
+    return { ok: true, message: res.data?.message || 'Visit diperbarui', conflicts: res.data?.data?.conflicts ?? [] }
+  } catch (e) {
+    return { ok: false, message: apiErr(e, 'Gagal mengubah Visit Plan') }
+  } finally {
+    store.saving = false
+  }
+}
 const hhmm = iso => {
   if (!iso) return ''
   const d = new Date(iso)
@@ -139,31 +166,38 @@ const hhmm = iso => {
 const editing = ref(false)
 async function openEdit(v) {
   editing.value = true
-  const r = await store.detail(v.id)
-  editing.value = false
-  if (!r.ok || !r.data) return toast.error(r.message || 'Visit tidak ditemukan')
-  const d = r.data
-  if (d.actions && d.actions.edit_plan === false) return toast.error('Visit ini sudah tidak bisa diubah.')
+  try {
+    const d = await loadDetail(v.id)
+    if (!d) return
+    if (d.actions && d.actions.edit_plan === false) {
+      return toast.error('Visit ini tidak bisa diubah (bukan status New / bukan bawahan Anda).')
+    }
 
-  const agendas = (d.agendas ?? []).filter(a => a.status !== 'cancelled').map(a => ({
-    ref_type: a.ref_type || 'new_visit',
-    ref_id: a.ref_id ?? undefined,
-    ref_number: a.ref_number || '',
-    description: a.description || '',
-  }))
-  form.value = {
-    partner: { id: d.customer?.id, name: d.customer?.name, customer_code: d.customer_code || '', city: d.city || '' },
-    date: store.ymd(d.planned_at),
-    start: hhmm(d.planned_at),
-    end: d.check_out ? '' : hhmm(d.end_at),
-    visit_type: d.visit_type || 'meeting',
-    branch_id: d.address?.branch_id ?? null,
-    contact_id: d.contact?.id ?? null,
-    agendas: agendas.length ? agendas : [{ ref_type: 'new_visit', ref_number: '', description: '' }],
+    const agendas = (d.agendas ?? []).filter(a => a.status !== 'cancelled').map(a => ({
+      ref_type: a.ref_type || 'new_visit',
+      ref_id: a.ref_id ?? undefined,
+      ref_number: a.ref_number || '',
+      description: a.description || '',
+    }))
+    form.value = {
+      partner: { id: d.customer?.id, name: d.customer?.name, customer_code: d.customer_code || '', city: d.city || '' },
+      date: store.ymd(d.planned_at),
+      start: hhmm(d.planned_at),
+      end: d.check_out ? '' : hhmm(d.end_at),
+      visit_type: d.visit_type || 'meeting',
+      branch_id: d.address?.branch_id ?? null,
+      contact_id: d.contact?.id ?? null,
+      agendas: agendas.length ? agendas : [{ ref_type: 'new_visit', ref_number: '', description: '' }],
+    }
+    options.value = await store.formOptions(d.customer?.id)
+    editId.value = v.id
+    showForm.value = true
+  } catch (e) {
+    console.error('[VisitPlanning] openEdit', e)
+    toast.error('Gagal membuka form ubah: ' + (e?.message || e))
+  } finally {
+    editing.value = false
   }
-  options.value = await store.formOptions(d.customer?.id)
-  editId.value = v.id
-  showForm.value = true
 }
 
 function loadCustomers() {
@@ -203,7 +237,7 @@ async function save() {
     })),
   }
   const r = editId.value
-    ? await store.update(editId.value, payload)
+    ? await updatePlan(editId.value, payload)
     : await store.create({ ...payload, partner_id: f.partner.id })
   if (!r.ok) return toast.error(r.message)
   showForm.value = false
