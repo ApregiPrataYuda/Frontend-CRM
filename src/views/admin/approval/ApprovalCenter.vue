@@ -128,10 +128,15 @@ function itemSub(i) {
   return ''
 }
 
+// const osmUrl = (lat, lng) => {
+//   if (lat == null || lng == null) return null
+//   const d = 0.004
+//   return `https://www.openstreetmap.org/export/embed.html?bbox=${lng - d},${lat - d},${lng + d},${lat + d}&layer=mapnik&marker=${lat},${lng}`
+// }
+// Peta Google Maps (embed tanpa API key), zoom 17 + pin di koordinat
 const osmUrl = (lat, lng) => {
   if (lat == null || lng == null) return null
-  const d = 0.004
-  return `https://www.openstreetmap.org/export/embed.html?bbox=${lng - d},${lat - d},${lng + d},${lat + d}&layer=mapnik&marker=${lat},${lng}`
+  return `https://maps.google.com/maps?q=${lat},${lng}&z=17&hl=id&output=embed`
 }
 const gmaps = (lat, lng) => `https://www.google.com/maps?q=${lat},${lng}`
 
