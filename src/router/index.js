@@ -606,13 +606,24 @@ const routes = [
       },
 
 
-       {
+      {
         path: 'consignment-locations',
         name: 'Consignment Locations',
         component: () =>
           import('@/views/admin/consignmentLocations/consignmentLocations.vue'),
         meta: {
           role: [3], title: 'Consignment Locations '
+        }
+      },
+      
+
+      {
+        path: 'approvals',
+        name: 'Approvals',
+        component: () =>
+          import('@/views/admin/approval/ApprovalCenter.vue'),
+        meta: {
+          role: [3], title: 'Approvals '
         }
       },
 
