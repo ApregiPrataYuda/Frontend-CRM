@@ -105,6 +105,15 @@ const routes = [
     }
   },
 
+  // Halaman wajib ganti password (akun baru / password direset admin).
+  // Di luar DefaultLayout supaya tidak memanggil API lain yang diblokir backend.
+  {
+    path: '/change-password',
+    name: 'ForceChangePassword',
+    component: () =>
+      import('@/views/auth/ForceChangePasswordView.vue'),
+  },
+
   {
     path: '/user-reset-password',
     name: 'UserResetPassword',
@@ -1074,6 +1083,16 @@ router.beforeEach((to, from) => {
   //  Belum login → /login
   if (authRequired && !authStore.isLoggedIn) {
     return '/login'
+  }
+
+  //  Wajib ganti password → semua halaman selain /change-password dikunci
+  if (authStore.isLoggedIn && authStore.mustChangePassword) {
+    return to.path === '/change-password' ? true : '/change-password'
+  }
+
+  //  Tidak wajib ganti password → halaman ini tidak dipakai
+  if (to.path === '/change-password') {
+    return authStore.isLoggedIn ? '/app/settings' : '/login'
   }
 
   //  Sudah login akses /login → dashboard sesuai role
