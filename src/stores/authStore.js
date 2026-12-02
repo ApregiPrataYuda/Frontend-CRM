@@ -27,6 +27,10 @@ export const useAuthStore = defineStore('auth', () => {
   const isAdmin    = computed(() => roleId.value === 1)
   const isSales    = computed(() => roleId.value === 2)
   const isManager  = computed(() => roleId.value === 3)
+  // Akun baru / password direset admin -> wajib ganti password dulu (sama seperti Android).
+  const mustChangePassword = computed(() => !!user.value?.must_change_password)
+
+  const FORCE_PASSWORD_PATH = '/change-password'
 
   // =========================================
   // FETCH ME
@@ -41,7 +45,8 @@ export const useAuthStore = defineStore('auth', () => {
         role_id:  u.role_id,
         username: u.username,
         fullname: u.fullname,
-        ...u
+        ...u,
+        must_change_password: !!(data.must_change_password ?? u.must_change_password),
       }
 
       user.value = normalizedUser
@@ -68,6 +73,14 @@ export const useAuthStore = defineStore('auth', () => {
       localStorage.setItem('token', data.access_token)
 
       await fetchMe()
+
+      // Wajib ganti password -> API lain diblokir backend (403 PASSWORD_CHANGE_REQUIRED),
+      // jadi jangan muat menu/permission dulu; langsung ke halaman ganti password.
+      if (user.value?.must_change_password || data.must_change_password) {
+        markPasswordChangeRequired()
+        redirectUrl.value = FORCE_PASSWORD_PATH
+        return data
+      }
 
       // Login → selalu fetch sidebar & permission baru
       const sidebarStore    = useSidebarStore()
@@ -149,6 +162,9 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       await fetchMe()
 
+      // Masih wajib ganti password -> jangan muat menu/permission (akan ditolak backend).
+      if (user.value?.must_change_password) return
+
       // Skip fetchMenus jika sidebar sudah ada di cache
       const sidebarStore    = useSidebarStore()
       const permissionStore = usePermissionStore()
@@ -179,6 +195,60 @@ export const useAuthStore = defineStore('auth', () => {
 
     } catch (err) {
       await logout()
+    }
+  }
+
+  // =========================================
+  // WAJIB GANTI PASSWORD
+  // =========================================
+  function markPasswordChangeRequired() {
+    if (!user.value) return
+    user.value = { ...user.value, must_change_password: true }
+    localStorage.setItem('user', JSON.stringify(user.value))
+  }
+
+  /**
+   * Ganti password wajib. Payload: { old_password, password, password_confirmation }.
+   * Sukses -> flag dihapus, menu & permission dimuat, lalu kembalikan URL tujuan.
+   */
+  async function completePasswordChange(payload) {
+    loading.value = true
+    error.value   = null
+
+    try {
+      const res = await authService.updatePassword(payload)
+
+      user.value = { ...user.value, must_change_password: false }
+      localStorage.setItem('user', JSON.stringify(user.value))
+
+      const sidebarStore    = useSidebarStore()
+      const permissionStore = usePermissionStore()
+      sidebarStore.clearMenus()
+      permissionStore.clearPermissions()
+
+      await Promise.all([
+        sidebarStore.fetchMenus(user.value.role_id, user.value.id),
+        permissionStore.fetchPermissions(user.value.id),
+      ])
+
+      try {
+        initEcho(user.value.id_user)
+      } catch (echoErr) {
+        console.warn('Gagal connect notifikasi real-time (Echo/Reverb):', echoErr)
+      }
+
+      const target = res?.redirect_url ? '/app' + res.redirect_url : '/login'
+      redirectUrl.value = target
+      return target
+    } catch (err) {
+      const errs  = err.response?.data?.errors
+      const first = errs ? Object.values(errs)[0] : null
+      error.value = (Array.isArray(first) ? first[0] : first)
+        || err.response?.data?.message
+        || 'Gagal mengganti password.'
+      throw err
+    } finally {
+      loading.value = false
     }
   }
 
@@ -232,10 +302,11 @@ export const useAuthStore = defineStore('auth', () => {
 
     // Computed
     isLoggedIn, userName, roleId,
-    isAdmin, isSales, isManager,
+    isAdmin, isSales, isManager, mustChangePassword,
 
     // Actions
     login, logout, fetchMe, hydrate,
     forgotPassword, resetPassword,
+    markPasswordChangeRequired, completePasswordChange,
   }
 })

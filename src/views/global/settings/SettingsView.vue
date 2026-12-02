@@ -162,6 +162,11 @@ async function saveAccount() {
 async function saveSecurity() {
   securityError.value = ''
 
+  if (!security.value.currentPassword) {
+    securityError.value = 'Password lama wajib diisi.'
+    return
+  }
+
   if (!security.value.newPassword || security.value.newPassword.length < 6) {
     securityError.value = 'Password baru minimal 6 karakter.'
     return
@@ -175,10 +180,12 @@ async function saveSecurity() {
 
   try {
     await authService.updatePassword({
+      old_password: security.value.currentPassword,
       password: security.value.newPassword,
       password_confirmation: security.value.confirmPassword,
     })
 
+    security.value.currentPassword = ''
     security.value.newPassword = ''
     security.value.confirmPassword = ''
 
@@ -389,7 +396,29 @@ onMounted(() => {
 
             <div class="form-grid">
 
-              
+              <div class="form-group">
+                <label>Password Lama</label>
+
+                <div class="input-eye">
+                  <input
+                    v-model="security.currentPassword"
+                    :type="showPass.current ? 'text' : 'password'"
+                    class="form-input"
+                    placeholder="••••••••"
+                    autocomplete="current-password"
+                  />
+
+                  <button
+                    type="button"
+                    class="eye-btn"
+                    @click="showPass.current = !showPass.current"
+                  >
+                    <font-awesome-icon
+                      :icon="showPass.current ? 'eye-slash' : 'eye'"
+                    />
+                  </button>
+                </div>
+              </div>
 
               <div class="form-group">
                 <label>Password Baru</label>

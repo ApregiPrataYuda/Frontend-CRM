@@ -57,7 +57,29 @@ api.interceptors.request.use(config => {
 api.interceptors.response.use(
   res => res,
   async err => {
+    // Wajib ganti password (akun baru / direset admin) -> arahkan ke halaman ganti password,
+    // sama seperti aplikasi Android. Tidak logout.
+    if (err.response?.status === 403 && err.response?.data?.code === 'PASSWORD_CHANGE_REQUIRED') {
+      err.passwordChangeRequired = true
+      try {
+        const { useAuthStore } = await import('@/stores/authStore')
+        useAuthStore().markPasswordChangeRequired()
+        const { default: router } = await import('@/router')
+        if (router.currentRoute.value.path !== '/change-password') {
+          router.replace('/change-password')
+        }
+      } catch (e) {
+        console.error('[api.js]', e)
+        window.location.href = '/change-password'
+      }
+      return Promise.reject(err)
+    }
+
     if (err.response?.status === 401) {
+      // Akun dinonaktifkan / resign -> tampilkan alasan dari server.
+      const serverMessage = err.response?.data?.code === 'ACCOUNT_INACTIVE'
+        ? err.response?.data?.message
+        : null
 
       // Bersihkan localStorage
       localStorage.removeItem('token')
@@ -90,7 +112,7 @@ api.interceptors.response.use(
       try {
         const { useToast } = await import('vue-toastification')
         const toast = useToast()
-        toast.error('Sesi Anda telah berakhir, silakan login kembali.')
+        toast.error(serverMessage || 'Sesi Anda telah berakhir, silakan login kembali.')
       } catch {}
 
       // Delay agar toast sempat tampil lalu redirect
