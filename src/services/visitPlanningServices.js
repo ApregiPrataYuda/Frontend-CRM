@@ -11,5 +11,7 @@ export const visitPlanningServices = {
   detail(id)                             { return api.get(`/mobile/visits/${id}`) },
   // payload: { sales_id, partner_id, planned_at, planned_end_at?, visit_type, branch_id?, contact_id?, agendas[] }
   create(payload)                        { return api.post('/mobile/visits', payload) },
+  // payload sama seperti create, tanpa partner_id & sales_id (Visit Plan berstatus New saja)
+  update(id, payload)                    { return api.put(`/mobile/visits/${id}`, payload) },
   cancel(id, remark, rescheduleDate=null){ return api.post(`/mobile/visits/${id}/cancel`, { remark, reschedule_date: rescheduleDate || undefined }) },
 }

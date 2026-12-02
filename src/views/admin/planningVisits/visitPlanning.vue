@@ -110,6 +110,7 @@ function shiftWeek(n) {
 
 // ── FORM CREATE PLAN ──
 const showForm = ref(false)
+const editId = ref(null) // null = buat baru, angka = ubah visit tsb
 const form = ref({})
 const custSearch = ref('')
 const custOpts = ref([])
@@ -123,9 +124,46 @@ function openForm() {
     partner: null, date: store.ymd(d), start: '09:00', end: '10:00', visit_type: 'meeting', branch_id: null, contact_id: null,
     agendas: [{ ref_type: 'new_visit', ref_number: '', description: '' }],
   }
+  editId.value = null
   custSearch.value = ''; custOpts.value = []; options.value = null
   showForm.value = true
   loadCustomers()
+}
+
+// ── UBAH PLAN (status New) ──
+const hhmm = iso => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return isNaN(d) ? '' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+const editing = ref(false)
+async function openEdit(v) {
+  editing.value = true
+  const r = await store.detail(v.id)
+  editing.value = false
+  if (!r.ok || !r.data) return toast.error(r.message || 'Visit tidak ditemukan')
+  const d = r.data
+  if (d.actions && d.actions.edit_plan === false) return toast.error('Visit ini sudah tidak bisa diubah.')
+
+  const agendas = (d.agendas ?? []).filter(a => a.status !== 'cancelled').map(a => ({
+    ref_type: a.ref_type || 'new_visit',
+    ref_id: a.ref_id ?? undefined,
+    ref_number: a.ref_number || '',
+    description: a.description || '',
+  }))
+  form.value = {
+    partner: { id: d.customer?.id, name: d.customer?.name, customer_code: d.customer_code || '', city: d.city || '' },
+    date: store.ymd(d.planned_at),
+    start: hhmm(d.planned_at),
+    end: d.check_out ? '' : hhmm(d.end_at),
+    visit_type: d.visit_type || 'meeting',
+    branch_id: d.address?.branch_id ?? null,
+    contact_id: d.contact?.id ?? null,
+    agendas: agendas.length ? agendas : [{ ref_type: 'new_visit', ref_number: '', description: '' }],
+  }
+  options.value = await store.formOptions(d.customer?.id)
+  editId.value = v.id
+  showForm.value = true
 }
 
 function loadCustomers() {
@@ -150,8 +188,7 @@ async function save() {
   if (f.end && f.end <= f.start) return toast.error('Jam selesai harus setelah jam mulai')
   for (const a of f.agendas) if (a.ref_type !== 'new_visit' && !a.ref_number) return toast.error('Ref Number wajib untuk agenda selain New Visit')
 
-  const r = await store.create({
-    partner_id: f.partner.id,
+  const payload = {
     planned_at: `${f.date} ${f.start}:00`,
     planned_end_at: f.end ? `${f.date} ${f.end}:00` : undefined,
     visit_type: f.visit_type,
@@ -161,11 +198,16 @@ async function save() {
       ref_type: a.ref_type,
       ref_number: a.ref_type === 'new_visit' ? undefined : a.ref_number,
       description: a.description || undefined,
+      ref_id: a.ref_type === 'new_visit' ? undefined : a.ref_id,
       contact_ids: f.contact_id ? [f.contact_id] : undefined,
     })),
-  })
+  }
+  const r = editId.value
+    ? await store.update(editId.value, payload)
+    : await store.create({ ...payload, partner_id: f.partner.id })
   if (!r.ok) return toast.error(r.message)
   showForm.value = false
+  editId.value = null
   r.conflicts?.length ? toast.warning(r.message) : toast.success(`${r.message} Notifikasi dikirim ke ${selectedSales.value?.name ?? 'sales'}.`)
 }
 
@@ -292,21 +334,26 @@ async function doCancel() {
               <div v-if="v.is_overdue" class="overdue-text">Terlewat, belum dikunjungi</div>
             </div>
             <span class="status-chip" :class="statusClass(v.status)">{{ v.status_label }}</span>
-            <button v-if="v.status === 'planned'" class="btn-link danger" @click="openCancel(v)">Batalkan</button>
+            <span v-if="v.status === 'planned'" class="row-actions">
+              <button class="btn-link" :disabled="editing" @click="openEdit(v)"><font-awesome-icon icon="pen-to-square" /> Ubah</button>
+              <button class="btn-link danger" @click="openCancel(v)">Batalkan</button>
+            </span>
+            <span v-else></span>
           </div>
         </div>
       </template>
     </div>
 
     <!-- ── MODAL BUAT PLAN ── -->
-    <AppModal :show="showForm" :title="`Buat Visit Plan · ${selectedSales?.name ?? ''}${selectedSales?.manager ? ' (' + (selectedSales.team_label || selectedSales.label) + ')' : ''}`" icon="calendar" size="lg" @close="showForm = false">
+    <AppModal :show="showForm" :title="`${editId ? 'Ubah' : 'Buat'} Visit Plan · ${selectedSales?.name ?? ''}${selectedSales?.manager ? ' (' + (selectedSales.team_label || selectedSales.label) + ')' : ''}`" icon="calendar" size="lg" @close="showForm = false; editId = null">
       <div class="form-grid">
         <div class="full">
           <label class="form-label">Customer <span class="req">*</span></label>
           <div v-if="form.partner" class="chosen">
             <span class="sales-chip current">{{ form.partner.name }}</span>
             <span class="td-muted">{{ form.partner.customer_code }} · {{ form.partner.city }}</span>
-            <button class="btn-link" @click="form.partner = null; options = null">Ganti</button>
+            <button v-if="!editId" class="btn-link" @click="form.partner = null; options = null">Ganti</button>
+            <span v-else class="td-muted">(customer tidak bisa diganti, batalkan lalu buat baru)</span>
           </div>
           <template v-else>
             <input v-model="custSearch" class="form-input" placeholder="Cari customer milik sales ini..." @input="loadCustomers" />
@@ -361,7 +408,7 @@ async function doCancel() {
         </div>
       </div>
       <template #footer>
-        <button class="btn-toolbar btn-outline-purple" @click="showForm = false">Batal</button>
+        <button class="btn-toolbar btn-outline-purple" @click="showForm = false; editId = null">Batal</button>
         <button class="btn-toolbar btn-purple" :disabled="store.saving" @click="save">
           <font-awesome-icon v-if="store.saving" icon="spinner" spin /><font-awesome-icon v-else icon="floppy-disk" /> Simpan
         </button>
@@ -437,6 +484,7 @@ async function doCancel() {
 .btn-outline-purple { background: transparent; color: #6366f1; border: 1px solid #6366f1; }
 .btn-link { padding: 0; border: none; background: none; color: #6366f1; font-size: 0.8rem; font-weight: 600; cursor: pointer; text-decoration: underline; white-space: nowrap; }
 .btn-link.danger { color: #ef4444; }
+.row-actions { display: inline-flex; gap: 14px; align-items: center; }
 .btn-link:disabled { opacity: 0.4; }
 .list-card { padding: 8px 16px; }
 .day-group + .day-group { margin-top: 10px; }
