@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useToast } from 'vue-toastification'
 import AppModal from '@/components/AppModal.vue'
 import { useVisitPlanningStore } from '@/stores/visitPlanningStore'
@@ -8,10 +8,12 @@ const toast = useToast()
 const store = useVisitPlanningStore()
 
 onMounted(async () => {
+  document.addEventListener('click', onDocClick)
   const r = await store.fetchSales()
   if (!r.ok) toast.error(r.message)
   reload()
 })
+onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
 
 async function reload() {
   const r = await store.fetchVisits()
@@ -20,12 +22,73 @@ async function reload() {
 
 const selectedSales = computed(() => store.sales.find(s => s.id === store.salesId))
 
-// Dropdown sales dikelompokkan per atasan: "Bawahan Yono" -> Joni, Budi ...
-const salesGroups = computed(() => {
-  const g = {}
-  for (const s of store.sales) (g[s.is_me ? 'Saya' : (s.label || 'Tanpa atasan')] ||= []).push(s)
-  return Object.entries(g).sort(([a], [b]) => (a === 'Saya' ? -1 : b === 'Saya' ? 1 : a.localeCompare(b)))
+// ── TIM (atasan) ── key: id atasan, 'none' = tanpa atasan, 'me' = saya
+const teamKey = s => (s.is_me ? 'me' : s.manager?.id ? String(s.manager.id) : 'none')
+const teams = computed(() => {
+  const m = new Map()
+  for (const s of store.sales) {
+    const k = teamKey(s)
+    if (!m.has(k)) {
+      m.set(k, {
+        key: k,
+        name: k === 'me' ? 'Saya' : k === 'none' ? 'Tanpa atasan' : s.manager.name,
+        role: k === 'me' || k === 'none' ? '' : (s.manager.role || ''),
+        count: 0,
+      })
+    }
+    m.get(k).count++
+  }
+  const order = k => (k === 'me' ? 0 : k === 'none' ? 2 : 1)
+  return [...m.values()].sort((a, b) => order(a.key) - order(b.key) || a.name.localeCompare(b.name))
 })
+const teamTitle = t => (t.role ? `${t.role} · ${t.name}` : t.name)
+
+// Ganti tim -> kalau sales terpilih bukan anggota tim itu, pilih sales pertama di tim tsb.
+function onTeamChange() {
+  if (!store.teamKey) return
+  const cur = selectedSales.value
+  if (cur && teamKey(cur) === store.teamKey) return
+  const first = store.sales.find(s => teamKey(s) === store.teamKey)
+  if (first) {
+    store.salesId = first.id
+    reload()
+  }
+}
+
+// ── DROPDOWN SALES (bisa dicari, dikelompokkan per tim) ──
+const pickerOpen = ref(false)
+const pickerSearch = ref('')
+const pickerRef = ref(null)
+const searchRef = ref(null)
+
+const pickerGroups = computed(() => {
+  const q = pickerSearch.value.trim().toLowerCase()
+  return teams.value
+    .filter(t => !store.teamKey || t.key === store.teamKey)
+    .map(t => ({
+      ...t,
+      items: store.sales.filter(s => teamKey(s) === t.key && (!q || s.name.toLowerCase().includes(q))),
+    }))
+    .filter(t => t.items.length)
+})
+
+async function togglePicker() {
+  pickerOpen.value = !pickerOpen.value
+  if (pickerOpen.value) {
+    pickerSearch.value = ''
+    await nextTick()
+    searchRef.value?.focus()
+  }
+}
+function pickSales(s) {
+  pickerOpen.value = false
+  if (s.id === store.salesId) return
+  store.salesId = s.id
+  reload()
+}
+function onDocClick(e) {
+  if (pickerOpen.value && pickerRef.value && !pickerRef.value.contains(e.target)) pickerOpen.value = false
+}
 
 // Daftar dikelompokkan per tanggal
 const groups = computed(() => {
@@ -141,15 +204,58 @@ async function doCancel() {
     <div class="controls-card">
       <div class="controls-row">
         <div class="controls-left">
-          <select v-model="store.salesId" class="form-select-sm sales-select" @change="reload">
-            <option v-if="!store.sales.length" :value="null">Tidak ada sales</option>
-            <optgroup v-for="[label, list] in salesGroups" :key="label" :label="label">
-              <option v-for="s in list" :key="s.id" :value="s.id">{{ s.name }}{{ s.is_me ? ' (saya)' : '' }}</option>
-            </optgroup>
-          </select>
-          <span v-if="selectedSales && !selectedSales.is_me" class="manager-chip">
-            <font-awesome-icon icon="user" /> {{ selectedSales.label }}
-          </span>
+          <!-- Tim / atasan: judul sesuai jabatan di database (ms_role) -->
+          <div class="team-select">
+            <font-awesome-icon icon="sitemap" class="team-icon" />
+            <select v-model="store.teamKey" class="form-select-sm" @change="onTeamChange">
+              <option value="">Semua tim</option>
+              <option v-for="t in teams" :key="t.key" :value="t.key">{{ teamTitle(t) }} ({{ t.count }})</option>
+            </select>
+          </div>
+
+          <!-- Pilih sales -->
+          <div ref="pickerRef" class="picker">
+            <button type="button" class="picker-btn" :disabled="!store.sales.length" @click.stop="togglePicker">
+              <font-awesome-icon icon="user" class="picker-icon" />
+              <span class="picker-text">
+                <span class="picker-name">{{ selectedSales?.name ?? 'Tidak ada sales' }}</span>
+                <span v-if="selectedSales" class="picker-sub">
+                  {{ selectedSales.is_me ? 'Saya' : selectedSales.team_label || selectedSales.label }}
+                </span>
+              </span>
+              <font-awesome-icon icon="chevron-down" class="picker-caret" :class="{ open: pickerOpen }" />
+            </button>
+
+            <div v-if="pickerOpen" class="picker-panel">
+              <div class="picker-search">
+                <font-awesome-icon icon="magnifying-glass" />
+                <input ref="searchRef" v-model="pickerSearch" placeholder="Cari nama sales..." />
+              </div>
+              <div class="picker-list">
+                <div v-if="!pickerGroups.length" class="picker-empty">Sales tidak ditemukan</div>
+                <div v-for="g in pickerGroups" :key="g.key" class="picker-group">
+                  <div class="picker-group-head">
+                    <span v-if="g.role" class="role-badge">{{ g.role }}</span>
+                    <span class="group-name">{{ g.name }}</span>
+                    <span class="group-count">{{ g.items.length }}</span>
+                  </div>
+                  <button
+                    v-for="s in g.items" :key="s.id" type="button"
+                    class="picker-item" :class="{ active: s.id === store.salesId }"
+                    @click="pickSales(s)"
+                  >
+                    <span class="avatar">{{ (s.name || '?').charAt(0) }}</span>
+                    <span class="item-text">
+                      <span class="item-name">{{ s.name }}</span>
+                      <span v-if="s.role" class="item-role">{{ s.role }}</span>
+                    </span>
+                    <font-awesome-icon v-if="s.id === store.salesId" icon="check" class="item-check" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <button class="btn-icon" title="Minggu sebelumnya" @click="shiftWeek(-1)"><font-awesome-icon icon="chevron-left" /></button>
           <input v-model="store.from" type="date" class="form-select-sm" @change="reload" />
           <span class="td-muted">s/d</span>
@@ -193,7 +299,7 @@ async function doCancel() {
     </div>
 
     <!-- ── MODAL BUAT PLAN ── -->
-    <AppModal :show="showForm" :title="`Buat Visit Plan · ${selectedSales?.name ?? ''}${selectedSales?.manager ? ' (' + selectedSales.label + ')' : ''}`" icon="calendar" size="lg" @close="showForm = false">
+    <AppModal :show="showForm" :title="`Buat Visit Plan · ${selectedSales?.name ?? ''}${selectedSales?.manager ? ' (' + (selectedSales.team_label || selectedSales.label) + ')' : ''}`" icon="calendar" size="lg" @close="showForm = false">
       <div class="form-grid">
         <div class="full">
           <label class="form-label">Customer <span class="req">*</span></label>
@@ -292,8 +398,37 @@ async function doCancel() {
 .controls-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .controls-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .form-select-sm { padding: 7px 10px; border: 1px solid var(--border-main); border-radius: 8px; background: var(--bg-input); color: var(--text-primary); font-size: 0.83rem; }
-.sales-select { min-width: 220px; }
-.manager-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 99px; background: rgba(99,102,241,0.08); color: #4f46e5; font-size: 0.78rem; font-weight: 600; }
+.team-select { position: relative; display: inline-flex; align-items: center; }
+.team-select .team-icon { position: absolute; left: 10px; color: #6366f1; font-size: 0.8rem; pointer-events: none; }
+.team-select select { padding-left: 30px; min-width: 210px; max-width: 300px; font-weight: 600; color: #4f46e5; background: rgba(99,102,241,0.06); border-color: rgba(99,102,241,0.3); }
+
+.picker { position: relative; }
+.picker-btn { display: flex; align-items: center; gap: 10px; min-width: 250px; max-width: 320px; padding: 5px 12px; border: 1px solid var(--border-main); border-radius: 8px; background: var(--bg-input); color: var(--text-primary); cursor: pointer; text-align: left; }
+.picker-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.picker-icon { color: #6366f1; }
+.picker-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.2; }
+.picker-name { font-size: 0.85rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.picker-sub { font-size: 0.7rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.picker-caret { font-size: 0.75rem; color: var(--text-muted); transition: transform 0.15s; }
+.picker-caret.open { transform: rotate(180deg); }
+.picker-panel { position: absolute; z-index: 50; top: calc(100% + 6px); left: 0; width: 340px; background: var(--bg-card); border: 1px solid var(--border-main); border-radius: 10px; box-shadow: 0 10px 30px rgba(15,23,42,0.15); overflow: hidden; }
+.picker-search { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border-main); color: var(--text-muted); }
+.picker-search input { flex: 1; border: none; outline: none; background: transparent; color: var(--text-primary); font-size: 0.84rem; }
+.picker-list { max-height: 360px; overflow-y: auto; padding: 4px 0; }
+.picker-empty { padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem; }
+.picker-group + .picker-group { border-top: 1px solid var(--border-main); }
+.picker-group-head { position: sticky; top: 0; display: flex; align-items: center; gap: 6px; padding: 8px 12px 4px; background: var(--bg-card); font-size: 0.75rem; }
+.role-badge { padding: 1px 8px; border-radius: 99px; background: rgba(99,102,241,0.12); color: #4f46e5; font-weight: 700; font-size: 0.68rem; white-space: nowrap; }
+.group-name { font-weight: 700; color: var(--text-primary); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group-count { color: var(--text-muted); font-size: 0.7rem; }
+.picker-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 12px 7px 18px; border: none; background: none; color: var(--text-primary); cursor: pointer; text-align: left; }
+.picker-item:hover { background: var(--bg-nav-hover); }
+.picker-item.active { background: rgba(99,102,241,0.08); }
+.avatar { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: rgba(99,102,241,0.15); color: #4f46e5; font-weight: 700; font-size: 0.75rem; flex-shrink: 0; }
+.item-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.2; }
+.item-name { font-size: 0.83rem; font-weight: 600; }
+.item-role { font-size: 0.68rem; color: var(--text-muted); }
+.item-check { color: #6366f1; font-size: 0.8rem; }
 .btn-icon { padding: 6px 10px; border: 1px solid var(--border-main); border-radius: 8px; background: var(--bg-input); color: var(--text-primary); cursor: pointer; }
 .btn-toolbar { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: none; border-radius: 8px; font-size: 0.83rem; font-weight: 600; cursor: pointer; }
 .btn-toolbar:disabled { opacity: 0.5; cursor: not-allowed; }

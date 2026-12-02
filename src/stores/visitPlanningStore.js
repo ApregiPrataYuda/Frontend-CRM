@@ -18,6 +18,7 @@ export const useVisitPlanningStore = defineStore('visitPlanning', {
   state: () => ({
     sales: [],
     salesId: null,
+    teamKey: '', // filter tim: '' = semua, id atasan, 'none' = tanpa atasan
     from: ymd(new Date()),
     to: ymd(new Date(Date.now() + 6 * 86400000)),
     status: '',
