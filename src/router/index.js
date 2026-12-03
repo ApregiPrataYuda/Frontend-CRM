@@ -389,6 +389,7 @@ const routes = [
         }
       },
 
+
       {
         path: 'sales-odoo-report',
         name: 'Sales Reporting',
@@ -396,6 +397,17 @@ const routes = [
           import('@/views/admin/salesReport/SalesReport.vue'),
         meta: {
           role: [3], title: 'Sales Reporting'
+        }
+      },
+
+
+      {
+        path: 'receivable-report',
+        name: 'Receivable Reporting',
+        component: () =>
+          import('@/views/admin/salesReport/ReceivableReport.vue'),
+        meta: {
+          role: [3], title: 'Receivable Reporting'
         }
       },
 
