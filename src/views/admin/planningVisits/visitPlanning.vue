@@ -310,6 +310,52 @@ async function chooseCustomer(c) {
   options.value = await store.formOptions(c.id)
 }
 
+// ── NOMOR DOKUMEN UNTUK AGENDA (ambil dari CRM, sama dengan Android) ──
+const docs = ref({}) // key "partnerId|refType" -> { loading, items }
+const docKey = t => `${form.value?.partner?.id ?? 0}|${t}`
+const docsFor = t => docs.value[docKey(t)] ?? { loading: false, items: [] }
+const stateLabel = st => ({
+  draft: 'Draft', sent: 'Terkirim', sale: 'SO', done: 'Selesai', cancel: 'Batal', assigned: 'Siap', confirmed: 'Menunggu',
+  waiting: 'Menunggu', paid: 'Lunas', not_paid: 'Belum bayar', partial: 'Sebagian', in_payment: 'Proses bayar',
+}[st] || st || '')
+const docLabel = d => [d.number, d.date ? new Date(d.date).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : null, stateLabel(d.state)].filter(Boolean).join(' · ')
+
+async function loadDocs(type) {
+  if (!type || type === 'new_visit' || !form.value?.partner?.id) return
+  const k = docKey(type)
+  if (docs.value[k]?.items?.length || docs.value[k]?.loading) return
+  docs.value = { ...docs.value, [k]: { loading: true, items: [] } }
+  try {
+    const res = await api.get('/mobile/visits/documents', {
+      params: { partner_id: form.value.partner.id, ref_type: type, sales_id: store.salesId },
+    })
+    docs.value = { ...docs.value, [k]: { loading: false, items: res.data?.data ?? [] } }
+  } catch (e) {
+    docs.value = { ...docs.value, [k]: { loading: false, items: [] } }
+  }
+}
+function onRefTypeChange(a) {
+  a.ref_number = ''
+  a.ref_id = undefined
+  a.manual = false
+  loadDocs(a.ref_type)
+}
+function pickDoc(a, number) {
+  if (number === '__manual') {
+    a.manual = true
+    a.ref_number = ''
+    a.ref_id = undefined
+    return
+  }
+  const d = docsFor(a.ref_type).items.find(x => x.number === number)
+  a.ref_number = number
+  a.ref_id = d ? d.id : undefined
+}
+// Customer berganti -> cache nomor lama tidak dipakai; muat ulang untuk agenda yang sudah ada
+watch(() => form.value?.partner?.id, () => {
+  for (const a of form.value?.agendas ?? []) loadDocs(a.ref_type)
+})
+
 function addAgenda() { if (form.value.agendas.length < 10) form.value.agendas.push({ ref_type: 'new_visit', ref_number: '', description: '' }) }
 function removeAgenda(i) { form.value.agendas.splice(i, 1) }
 
@@ -613,10 +659,21 @@ async function doCancel() {
             <button class="btn-link" :disabled="form.agendas?.length >= 10" @click="addAgenda">+ Tambah agenda</button>
           </div>
           <div v-for="(a, i) in form.agendas" :key="i" class="agenda-row">
-            <select v-model="a.ref_type" class="form-input">
+            <select v-model="a.ref_type" class="form-input" @change="onRefTypeChange(a)">
               <option v-for="t in (options?.ref_types ?? [{ key: 'new_visit', label: 'New Visit' }])" :key="t.key" :value="t.key">{{ t.label }}</option>
             </select>
-            <input v-if="a.ref_type !== 'new_visit'" v-model="a.ref_number" class="form-input" placeholder="Ref Number (mis. MYE/SO/2026/00054)" />
+            <template v-if="a.ref_type !== 'new_visit'">
+              <!-- Nomor dokumen customer (Inquiry / Quotation / SO / Delivery / Invoice / Stock Count) -->
+              <select v-if="docsFor(a.ref_type).items.length && !a.manual" class="form-input" :value="a.ref_number" @change="pickDoc(a, $event.target.value)">
+                <option value="">— pilih nomor ({{ docsFor(a.ref_type).items.length }}) —</option>
+                <option v-if="a.ref_number && !docsFor(a.ref_type).items.some(d => d.number === a.ref_number)" :value="a.ref_number">{{ a.ref_number }}</option>
+                <option v-for="d in docsFor(a.ref_type).items" :key="d.id" :value="d.number">{{ docLabel(d) }}</option>
+                <option value="__manual">✎ Ketik manual…</option>
+              </select>
+              <input v-else v-model="a.ref_number" class="form-input"
+                     :placeholder="docsFor(a.ref_type).loading ? 'Memuat nomor...' : (docsFor(a.ref_type).items.length ? 'Ketik nomor' : 'Belum ada dokumen, ketik manual')"
+                     @input="a.ref_id = undefined" />
+            </template>
             <input v-model="a.description" class="form-input" :maxlength="options?.description_max ?? 300" placeholder="Tujuan / catatan untuk sales" />
             <button v-if="form.agendas.length > 1" class="btn-link danger" @click="removeAgenda(i)">Hapus</button>
           </div>

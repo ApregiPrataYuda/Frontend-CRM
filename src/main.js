@@ -219,7 +219,8 @@ import {
   faFileVideo,
   faBookOpen,
   faBullhorn,
-  faPowerOff
+  faPowerOff,
+  faChartBar,
 } from '@fortawesome/free-solid-svg-icons'
 
 library.add(
