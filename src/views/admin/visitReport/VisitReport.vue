@@ -279,7 +279,7 @@ function exportCsv() {
         <div class="kpi clickable" @click="tab = 'flagged'">
           <div class="kpi-label"><font-awesome-icon icon="location-dot" /> Visit Bermasalah</div>
           <div class="kpi-value warn">{{ summary.flagged }}</div>
-          <div class="kpi-sub">di luar {{ data.settings.radius_m }} m / &lt; {{ data.settings.short_minutes }} menit</div>
+          <div class="kpi-sub">di luar {{ data.settings.radius_m }} m / &lt; {{ data.settings.short_minutes }} menit (jarak ≥ {{ data.settings.trusted_radius_m ?? 15 }} m)</div>
         </div>
         <div class="kpi">
           <div class="kpi-label"><font-awesome-icon icon="circle-check" /> Visit Selesai</div>
@@ -475,7 +475,7 @@ function exportCsv() {
                 <td>{{ v.customer }} <span v-if="v.blind" class="chip muted">Blind</span></td>
                 <td>{{ fmtTime(v.check_in_at) }} – {{ fmtTime(v.check_out_at) }}</td>
                 <td class="num" :class="{ 'bad-t': v.distance_m > data.settings.radius_m }">{{ fmtDist(v.distance_m) }}</td>
-                <td class="num" :class="{ 'warn-t': v.duration !== null && v.duration < data.settings.short_minutes }">{{ v.duration !== null ? v.duration + ' mnt' : '-' }}</td>
+                <td class="num" :class="{ 'warn-t': v.duration !== null && v.duration < data.settings.short_minutes && (v.distance_m === null || v.distance_m >= (data.settings.trusted_radius_m ?? 15)) }">{{ v.duration !== null ? v.duration + ' mnt' : '-' }}</td>
                 <td><span v-for="f in v.flags" :key="f" class="chip warn">{{ f }}</span></td>
               </tr>
             </tbody>
