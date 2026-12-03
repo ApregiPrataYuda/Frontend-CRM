@@ -20,9 +20,10 @@ const thisMonth = () => {
 const month = ref(thisMonth())
 const loading = ref(false)
 const data = ref(null)
+const companyId = ref('') // '' = semua company
 const teamKey = ref('')
 const salesId = ref('')
-const tab = ref('sales') // sales | flagged | missed
+const tab = ref('company') // company | sales | flagged | missed
 const sortBy = ref('compliance')
 
 async function load() {
@@ -50,8 +51,12 @@ const monthLabel = computed(() => {
   return new Date(y, m - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
 })
 
-// ── FILTER TIM / SALES ──
-const allSales = computed(() => data.value?.sales ?? [])
+// ── FILTER COMPANY / TIM / SALES ──
+const companies = computed(() => data.value?.companies ?? [])
+const multiCompany = computed(() => companies.value.length > 1)
+const ckey = r => String(r.company_id ?? 0)
+const inCompany = r => !companyId.value || ckey(r) === companyId.value
+const allSales = computed(() => (data.value?.sales ?? []).filter(inCompany))
 const teams = computed(() => {
   const m = new Map()
   for (const s of allSales.value) {
@@ -62,12 +67,19 @@ const teams = computed(() => {
   return [...m.values()].sort((a, b) => a.label.localeCompare(b.label))
 })
 const inTeam = s => !teamKey.value || (s.team_key ? String(s.team_key) : 'none') === teamKey.value
-const salesOptions = computed(() => allSales.value.filter(inTeam).sort((a, b) => a.name.localeCompare(b.name)))
+const salesOptions = computed(() => {
+  const seen = new Map()
+  for (const s of allSales.value.filter(inTeam)) if (!seen.has(s.sales_id)) seen.set(s.sales_id, s)
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
+})
 const visibleIds = computed(() => new Set(allSales.value.filter(s => inTeam(s) && (!salesId.value || s.sales_id === Number(salesId.value))).map(s => s.sales_id)))
 watch(teamKey, () => { salesId.value = '' })
+watch(companyId, () => { teamKey.value = ''; salesId.value = '' })
+watch(data, () => { if (!multiCompany.value && tab.value === 'company') tab.value = 'sales' })
 
 // ── RINGKASAN (mengikuti filter) ──
 const rows = computed(() => allSales.value.filter(s => visibleIds.value.has(s.sales_id)))
+const companyRows = computed(() => companies.value.filter(inCompany))
 const summary = computed(() => {
   const sum = k => rows.value.reduce((a, r) => a + (r[k] || 0), 0)
   const due = sum('plan_done') + sum('overdue') + sum('in_progress')
@@ -94,21 +106,35 @@ const sortedRows = computed(() => {
     flagged: (a, b) => b.flagged - a.flagged,
     name: (a, b) => a.name.localeCompare(b.name),
   }[sortBy.value]
-  return r.sort((a, b) => by(a, b) || a.name.localeCompare(b.name))
+  return r.sort((a, b) => (a.company_name || '').localeCompare(b.company_name || '') || by(a, b) || a.name.localeCompare(b.name))
+})
+// Kelompok per company untuk tabel Per Sales
+const salesByCompany = computed(() => {
+  const g = new Map()
+  for (const r of sortedRows.value) {
+    const k = ckey(r)
+    if (!g.has(k)) g.set(k, { key: k, name: r.company_name, rows: [] })
+    g.get(k).rows.push(r)
+  }
+  return [...g.values()]
 })
 
 // ── LIST: BERMASALAH & TERLEWAT (paginasi) ──
-const flagged = computed(() => (data.value?.flagged ?? []).filter(v => visibleIds.value.has(v.sales_id)))
-const missed = computed(() => (data.value?.missed ?? []).filter(v => visibleIds.value.has(v.sales_id)))
+const flagged = computed(() => (data.value?.flagged ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id)))
+const missed = computed(() => (data.value?.missed ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id)))
 const page = ref(1)
 const perPage = 20
 const activeList = computed(() => (tab.value === 'flagged' ? flagged.value : tab.value === 'missed' ? missed.value : []))
 const totalPages = computed(() => Math.max(1, Math.ceil(activeList.value.length / perPage)))
 const pagedList = computed(() => activeList.value.slice((page.value - 1) * perPage, page.value * perPage))
-watch([tab, teamKey, salesId, data], () => { page.value = 1 })
+watch([tab, companyId, teamKey, salesId, data], () => { page.value = 1 })
 
 function openSales(r) {
   salesId.value = String(r.sales_id)
+}
+function openCompany(c) {
+  companyId.value = String(c.company_id ?? 0)
+  tab.value = 'sales'
 }
 
 // ── FORMAT ──
@@ -129,25 +155,34 @@ function exportCsv() {
   const add = arr => lines.push(arr.map(esc).join(';'))
   add([`Report Visit ${monthLabel.value}`])
   add([])
-  add(['Sales', 'Tim', 'Plan', 'Done', 'Terlewat', 'Batal', 'Akan datang', 'Kepatuhan %', 'Visit selesai', 'Blind', 'Customer dikunjungi',
+  add([])
+  add(['PER COMPANY'])
+  add(['Company', 'Sales', 'Plan', 'Done', 'Terlewat', 'Batal', 'Kepatuhan %', 'Visit selesai', 'Target', 'Tercapai', 'Target %', 'Bermasalah'])
+  for (const c of companyRows.value) {
+    add([c.company_name, c.sales, c.plan_total, c.plan_done, c.overdue, c.cancelled, c.compliance ?? '', c.visits_done, c.target_total, c.target_done, c.target_percent ?? '', c.flagged])
+  }
+  add([])
+  add(['PER SALES'])
+  add(['Company', 'Sales', 'Tim', 'Plan', 'Done', 'Terlewat', 'Batal', 'Akan datang', 'Kepatuhan %', 'Visit selesai', 'Blind', 'Customer dikunjungi',
        'Target', 'Tercapai', 'Target %', 'Status target', 'Bermasalah', 'Rata-rata durasi (menit)'])
   for (const r of sortedRows.value) {
-    add([r.name, r.team_label, r.plan_total, r.plan_done, r.overdue, r.cancelled, r.upcoming, r.compliance ?? '', r.visits_done, r.blind,
+    add([r.company_name, r.name, r.team_label, r.plan_total, r.plan_done, r.overdue, r.cancelled, r.upcoming, r.compliance ?? '', r.visits_done, r.blind,
          r.customers, r.target_total, r.target_done, r.target_percent ?? '', r.target_label, r.flagged, r.avg_duration ?? ''])
   }
   add([])
   add(['VISIT BERMASALAH'])
-  add(['Tanggal', 'Sales', 'Customer', 'Check-in', 'Check-out', 'Jarak check-in (m)', 'Durasi (menit)', 'Catatan'])
-  for (const v of flagged.value) add([v.date, v.sales, v.customer, fmtTime(v.check_in_at), fmtTime(v.check_out_at), v.distance_m ?? '', v.duration ?? '', v.flags.join(', ')])
+  add(['Company', 'Tanggal', 'Sales', 'Customer', 'Check-in', 'Check-out', 'Jarak check-in (m)', 'Durasi (menit)', 'Catatan'])
+  for (const v of flagged.value) add([v.company_name, v.date, v.sales, v.customer, fmtTime(v.check_in_at), fmtTime(v.check_out_at), v.distance_m ?? '', v.duration ?? '', v.flags.join(', ')])
   add([])
   add(['TERLEWAT & DIBATALKAN'])
-  add(['Jadwal', 'Sales', 'Customer', 'Status', 'Alasan batal', 'Dijadwal ulang'])
-  for (const v of missed.value) add([fmtDateTime(v.planned_at), v.sales, v.customer, v.label, v.remark ?? '', v.rescheduled ? 'Ya' : 'Tidak'])
+  add(['Company', 'Jadwal', 'Sales', 'Customer', 'Status', 'Alasan batal', 'Dijadwal ulang'])
+  for (const v of missed.value) add([v.company_name, fmtDateTime(v.planned_at), v.sales, v.customer, v.label, v.remark ?? '', v.rescheduled ? 'Ya' : 'Tidak'])
 
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
-  a.download = `report-visit-${month.value}.csv`
+  const cName = companyId.value ? (companies.value.find(c => ckey(c) === companyId.value)?.company_name || '') : ''
+  a.download = `report-visit-${month.value}${cName ? '-' + cName.replace(/[^\w]+/g, '_') : ''}.csv`
   a.click()
   URL.revokeObjectURL(a.href)
 }
@@ -177,6 +212,14 @@ function exportCsv() {
         <input v-model="month" type="month" class="form-select-sm month-input" @change="load" />
         <button class="btn-icon" title="Bulan berikutnya" @click="shiftMonth(1)"><font-awesome-icon icon="chevron-right" /></button>
 
+        <div v-if="multiCompany" class="team-select company-select">
+          <font-awesome-icon icon="building" class="team-icon" />
+          <select v-model="companyId" class="form-select-sm">
+            <option value="">Semua company</option>
+            <option v-for="c in companies" :key="ckey(c)" :value="ckey(c)">{{ c.company_name }}</option>
+          </select>
+        </div>
+
         <div class="team-select">
           <font-awesome-icon icon="sitemap" class="team-icon" />
           <select v-model="teamKey" class="form-select-sm">
@@ -189,7 +232,7 @@ function exportCsv() {
           <option v-for="s in salesOptions" :key="s.sales_id" :value="String(s.sales_id)">{{ s.name }}</option>
         </select>
       </div>
-      <span class="td-muted">{{ monthLabel }} · {{ rows.length }} sales</span>
+      <span class="td-muted">{{ monthLabel }} · {{ new Set(rows.map(r => r.sales_id)).size }} sales<template v-if="multiCompany"> · {{ companyRows.length }} company</template></span>
     </div>
 
     <div v-if="loading" class="list-card td-center"><div class="spinner-custom"></div></div>
@@ -228,6 +271,7 @@ function exportCsv() {
       <div class="list-card flex-grow-1 mb-3">
         <div class="tab-bar">
           <div class="tabs">
+            <button v-if="multiCompany" :class="{ active: tab === 'company' }" @click="tab = 'company'"><font-awesome-icon icon="building" /> Per Company</button>
             <button :class="{ active: tab === 'sales' }" @click="tab = 'sales'"><font-awesome-icon icon="users" /> Per Sales</button>
             <button :class="{ active: tab === 'flagged' }" @click="tab = 'flagged'">
               <font-awesome-icon icon="location-dot" /> Visit Bermasalah <span class="badge-n">{{ flagged.length }}</span>
@@ -245,8 +289,51 @@ function exportCsv() {
           </select>
         </div>
 
+        <!-- PER COMPANY -->
+        <div v-if="tab === 'company'" class="table-wrap">
+          <table class="rpt-table">
+            <thead>
+              <tr>
+                <th>Company</th>
+                <th class="num">Sales</th>
+                <th class="num">Plan</th>
+                <th class="num">Done</th>
+                <th class="num">Terlewat</th>
+                <th class="num">Batal</th>
+                <th class="bar-col">Kepatuhan</th>
+                <th class="bar-col">Target Visit</th>
+                <th class="num">Visit selesai</th>
+                <th class="num">Bermasalah</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="c in companyRows" :key="ckey(c)" class="clickable" title="Klik untuk lihat sales di company ini" @click="openCompany(c)">
+                <td><div class="s-name"><font-awesome-icon icon="building" class="co-icon" /> {{ c.company_name }}</div></td>
+                <td class="num">{{ c.sales }}</td>
+                <td class="num">{{ c.plan_total }}</td>
+                <td class="num good-t">{{ c.plan_done }}</td>
+                <td class="num" :class="{ 'bad-t': c.overdue }">{{ c.overdue }}</td>
+                <td class="num">{{ c.cancelled }}</td>
+                <td class="bar-col">
+                  <div class="bar"><div class="fill" :class="pctClass(c.compliance)" :style="{ width: (c.compliance ?? 0) + '%' }"></div></div>
+                  <span class="bar-text">{{ c.compliance === null ? '-' : c.compliance + '%' }}</span>
+                </td>
+                <td class="bar-col">
+                  <template v-if="c.target_total">
+                    <div class="bar"><div class="fill" :class="pctClass(c.target_percent)" :style="{ width: (c.target_percent ?? 0) + '%' }"></div></div>
+                    <span class="bar-text">{{ c.target_done }}/{{ c.target_total }} · {{ c.target_percent }}%</span>
+                  </template>
+                  <span v-else class="td-muted small">Belum ada target</span>
+                </td>
+                <td class="num">{{ c.visits_done }}</td>
+                <td class="num" :class="{ 'warn-t': c.flagged }">{{ c.flagged }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
         <!-- PER SALES -->
-        <div v-if="tab === 'sales'" class="table-wrap">
+        <div v-else-if="tab === 'sales'" class="table-wrap">
           <div v-if="!sortedRows.length" class="td-center">Tidak ada sales.</div>
           <table v-else class="rpt-table">
             <thead>
@@ -262,8 +349,9 @@ function exportCsv() {
                 <th class="num">Rata² durasi</th>
               </tr>
             </thead>
-            <tbody>
-              <tr v-for="r in sortedRows" :key="r.sales_id" class="clickable" title="Klik untuk filter sales ini" @click="openSales(r)">
+            <tbody v-for="g in salesByCompany" :key="g.key">
+              <tr v-if="multiCompany" class="co-row"><td colspan="9"><font-awesome-icon icon="building" /> {{ g.name }} <span class="td-muted">· {{ g.rows.length }} sales</span></td></tr>
+              <tr v-for="r in g.rows" :key="r.sales_id + '-' + ckey(r)" class="clickable" title="Klik untuk filter sales ini" @click="openSales(r)">
                 <td>
                   <div class="s-name">{{ r.name }}</div>
                   <div class="td-muted small">{{ r.team_label }}</div>
@@ -297,10 +385,11 @@ function exportCsv() {
           <div v-if="!flagged.length" class="td-center"><font-awesome-icon icon="circle-check" size="2x" class="good-t" /><div class="mt-2">Tidak ada visit bermasalah di bulan ini.</div></div>
           <table v-else class="rpt-table">
             <thead>
-              <tr><th>Tanggal</th><th>Sales</th><th>Customer</th><th>Check-in / out</th><th class="num">Jarak</th><th class="num">Durasi</th><th>Catatan</th></tr>
+              <tr><th v-if="multiCompany">Company</th><th>Tanggal</th><th>Sales</th><th>Customer</th><th>Check-in / out</th><th class="num">Jarak</th><th class="num">Durasi</th><th>Catatan</th></tr>
             </thead>
             <tbody>
               <tr v-for="v in pagedList" :key="v.id">
+                <td v-if="multiCompany">{{ v.company_name }}</td>
                 <td>{{ fmtDate(v.date) }}</td>
                 <td>{{ v.sales }}</td>
                 <td>{{ v.customer }} <span v-if="v.blind" class="chip muted">Blind</span></td>
@@ -318,10 +407,11 @@ function exportCsv() {
           <div v-if="!missed.length" class="td-center"><font-awesome-icon icon="circle-check" size="2x" class="good-t" /><div class="mt-2">Tidak ada visit terlewat / dibatalkan.</div></div>
           <table v-else class="rpt-table">
             <thead>
-              <tr><th>Jadwal</th><th>Sales</th><th>Customer</th><th>Status</th><th>Alasan batal</th><th>Dijadwal ulang</th></tr>
+              <tr><th v-if="multiCompany">Company</th><th>Jadwal</th><th>Sales</th><th>Customer</th><th>Status</th><th>Alasan batal</th><th>Dijadwal ulang</th></tr>
             </thead>
             <tbody>
               <tr v-for="v in pagedList" :key="v.id">
+                <td v-if="multiCompany">{{ v.company_name }}</td>
                 <td>{{ fmtDateTime(v.planned_at) }}</td>
                 <td>{{ v.sales }}</td>
                 <td>{{ v.customer }}</td>
@@ -424,6 +514,9 @@ function exportCsv() {
 .pager-right { display: flex; align-items: center; gap: 6px; }
 .pg-btn { width: 30px; height: 30px; border: 1px solid var(--border-main); border-radius: 6px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; }
 .pg-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.co-row td { background: rgba(99,102,241,0.06); font-weight: 800; color: #4f46e5; font-size: 0.8rem; padding: 7px 10px; }
+.co-row svg, .co-icon { color: #6366f1; margin-right: 4px; }
+.company-select select { min-width: 220px; }
 .td-center { text-align: center; padding: 40px 10px; color: var(--text-muted); }
 .td-muted { color: var(--text-muted); font-size: 0.8rem; }
 </style>
