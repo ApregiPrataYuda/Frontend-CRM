@@ -393,7 +393,7 @@ const routes = [
         path: 'sales-odoo-report',
         name: 'Sales Reporting',
         component: () =>
-          import('@/views/admin/salesReport/salesReport.vue'),
+          import('@/views/admin/salesReport/SalesReport.vue'),
         meta: {
           role: [3], title: 'Sales Reporting'
         }
