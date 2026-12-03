@@ -411,6 +411,16 @@ const routes = [
         }
       },
 
+      {
+        path: 'sales-funnel',
+        name: 'Sales Funnel',
+        component: () =>
+          import('@/views/admin/salesReport/SalesFunnel.vue'),
+        meta: {
+          role: [3], title: 'Sales Funnel'
+        }
+      },
+
     
 
       
