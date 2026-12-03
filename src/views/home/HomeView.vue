@@ -5,41 +5,41 @@ import { useHomeFrontendStore } from '@/stores/homeFrontendStore'
 
 const router = useRouter()
 const store  = useHomeFrontendStore()
-
+const year = new Date().getFullYear()
 const mobileMenu = ref(false)
 
 // Stats reaktif dari store
-const stats = computed(() => [
-  {
-    label: 'Total Leads',
-    value: store.totalLeads,
-    icon: 'user-plus',
-    color: '#6366f1',
-    bg: 'rgba(99,102,241,0.1)',
-  },
-  {
-    label: 'Total Customers',
-    value: store.totalCustomers,
-    icon: 'users',
-    color: '#22c55e',
-    bg: 'rgba(34,197,94,0.1)',
-  },
-  {
-    label: 'Visits Today',
-    value: store.visitsToday,
-    icon: 'map-pin',
-    color: '#38bdf8',
-    bg: 'rgba(56,189,248,0.1)',
-  },
-  {
-    // ── GANTI: 'Deals Closed' (store.dealsClosed) → 'Total Branches' (store.totalBranches) ──
-    label: 'Total Branches',
-    value: store.totalBranches,
-    icon: 'code-branch',
-    color: '#f97316',
-    bg: 'rgba(249,115,22,0.1)',
-  },
-])
+// const stats = computed(() => [
+//   {
+//     label: 'Total Leads',
+//     value: store.totalLeads,
+//     icon: 'user-plus',
+//     color: '#6366f1',
+//     bg: 'rgba(99,102,241,0.1)',
+//   },
+//   {
+//     label: 'Total Customers',
+//     value: store.totalCustomers,
+//     icon: 'users',
+//     color: '#22c55e',
+//     bg: 'rgba(34,197,94,0.1)',
+//   },
+//   {
+//     label: 'Visits Today',
+//     value: store.visitsToday,
+//     icon: 'map-pin',
+//     color: '#38bdf8',
+//     bg: 'rgba(56,189,248,0.1)',
+//   },
+//   {
+//     // ── GANTI: 'Deals Closed' (store.dealsClosed) → 'Total Branches' (store.totalBranches) ──
+//     label: 'Total Branches',
+//     value: store.totalBranches,
+//     icon: 'code-branch',
+//     color: '#f97316',
+//     bg: 'rgba(249,115,22,0.1)',
+//   },
+// ])
 
 const features = [
   {
@@ -98,8 +98,8 @@ onMounted(async () => {
     <nav class="lp-nav">
       <div class="lp-nav-inner">
         <div class="lp-brand">
-          <img src="/logo_dim.png" alt="Logo" class="logo-img" />
-          <span class="lp-brand-name">PT. Duta Indomandiri</span>
+          <img src="/logo_clavis.png" alt="Logo" class="logo-img" />
+          <!-- <span class="lp-brand-name">Clavisindo Group</span> -->
         </div>
 
         <button class="lp-mobile-toggle" @click="mobileMenu = !mobileMenu">
@@ -113,17 +113,17 @@ onMounted(async () => {
               <font-awesome-icon icon="house" /> Home
             </a>
 
-            <RouterLink to="/maps-tracking" class="lp-link">
+            <!-- <RouterLink to="/maps-tracking" class="lp-link">
               <font-awesome-icon icon="map-location-dot" /> Realtime Maps Activity
-            </RouterLink>
+            </RouterLink> -->
 
             <!-- <a href="https://dutaindomandiri.com/products" target="_blank" class="lp-link">
               <font-awesome-icon icon="cart-shopping" /> List Products
             </a> -->
 
-            <a href="http://72.60.76.201:8089/shop/" target="_blank" class="lp-link">
+            <!-- <a href="http://72.60.76.201:8089/shop/" target="_blank" class="lp-link">
               <font-awesome-icon icon="cart-shopping" /> List Products
-            </a>
+            </a> -->
 
             <!-- <RouterLink to="/history/monitoring/sales/data" class="lp-link">
               <font-awesome-icon icon="chart-bar" /> Visit & Monitoring
@@ -221,15 +221,25 @@ onMounted(async () => {
     </section>
 
     <!-- FOOTER -->
-    <footer class="lp-footer">
-      <div class="lp-footer-inner">
-        <span class="lp-footer-copy">© 2026 PT. Duta Indomandiri. All rights reserved.</span>
-        <div class="lp-footer-links">
-          <a href="#" class="lp-footer-link">More Information</a>
-          <a href="#" class="lp-footer-link">Documentation & Support</a>
-        </div>
+   <footer class="lp-footer">
+    <div class="lp-footer-inner">
+      <span class="lp-footer-copy">
+        <i class="fa-regular fa-copyright" aria-hidden="true"></i>
+        {{ year }} CRM Application. All rights reserved.
+      </span>
+
+      <div class="lp-footer-links">
+        <a href="#" class="lp-footer-link" target="_blank" rel="noopener">
+          <i class="fa-brands fa-google-play" aria-hidden="true"></i>
+          <span>Download App In Playstore</span>
+        </a>
+        <a href="#" class="lp-footer-link">
+          <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+          <span>More Information</span>
+        </a>
       </div>
-    </footer>
+    </div>
+  </footer>
 
   </div>
 </template>
@@ -243,7 +253,7 @@ onMounted(async () => {
 .lp-nav{ background:#fff; border-bottom:1px solid #e5e7eb; position:sticky; top:0; z-index:100; }
 .lp-nav-inner{ max-width:1440px; margin:0 auto; padding:12px 24px; display:flex; align-items:center; justify-content:space-between; gap:20px; flex-wrap:wrap; }
 .lp-brand{ display:flex; align-items:center; gap:10px; }
-.logo-img{ width:50px; height:50px; object-fit:contain; border-radius:10px; }
+.logo-img{ width:70px; height:70px; object-fit:contain; border-radius:10px; }
 .lp-brand-name{ font-weight:800; font-size:.95rem; letter-spacing:.05em; white-space:nowrap; }
 .lp-mobile-toggle{ display:none; width:42px; height:42px; border:none; border-radius:10px; background:#f3f4f6; cursor:pointer; font-size:1rem; color:#111827; align-items:center; justify-content:center; }
 
@@ -327,5 +337,22 @@ onMounted(async () => {
   .lp-stats{ padding:0 16px 16px; }
   .lp-features{ padding:0 16px 24px; }
   .lp-footer-inner{ flex-direction:column; text-align:center; }
+}
+
+.lp-footer-copy,
+.lp-footer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lp-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.lp-footer-link i {
+  font-size: 1.1em;
 }
 </style>

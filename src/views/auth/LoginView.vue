@@ -60,7 +60,7 @@ async function handleLogin() {
             <font-awesome-icon :icon="['fas', 'chart-line']" class="fallback-icon" />
           </div>
           <div>
-            <h1>PT. Duta Indomandiri.</h1>
+            <h1>CRM Application System.</h1>
             <p>CRM & Sales Management Platform</p>
           </div>
         </div>
@@ -121,13 +121,13 @@ async function handleLogin() {
               </div>
             </div>
 
-            <div class="form-options">
+            <!-- <div class="form-options">
               <router-link to="/maps-tracking" class="maps-shortcut-btn">
                 <font-awesome-icon :icon="['fas', 'map-location-dot']" />
                 <span>Live Location Sales</span>
               </router-link>
               <router-link to="/forgot-password">Forgot Password?</router-link>
-            </div>
+            </div> -->
 
             <button
                   type="submit"
@@ -149,7 +149,7 @@ async function handleLogin() {
         </div> -->
 
         <div class="login-footer copyright">
-          © 2026 PT. Duta Indomandiri.
+          © 2026 CRM Application System. All rights reserved.
         </div>
 
       </div>
