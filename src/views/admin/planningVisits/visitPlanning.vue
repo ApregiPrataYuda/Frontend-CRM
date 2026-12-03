@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useToast } from 'vue-toastification'
 import AppModal from '@/components/AppModal.vue'
 import { useVisitPlanningStore } from '@/stores/visitPlanningStore'
@@ -91,10 +91,69 @@ function onDocClick(e) {
   if (pickerOpen.value && pickerRef.value && !pickerRef.value.contains(e.target)) pickerOpen.value = false
 }
 
-// Daftar dikelompokkan per tanggal
+// ── CARI + RINGKASAN + PAGINATION (di sisi web) ──
+const search = ref('')
+const onlyOverdue = ref(false)
+const page = ref(1)
+const perPage = ref(10)
+
+const sortKey = v => v.planned_at || v.start_at || ''
+const filtered = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return store.visits
+    .filter(v => !onlyOverdue.value || v.is_overdue)
+    .filter(v => !q || [v.customer?.name, v.title, v.city].some(x => (x || '').toLowerCase().includes(q)))
+    .slice()
+    .sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
+})
+const summary = computed(() => {
+  const c = { total: store.visits.length, planned: 0, done: 0, cancelled: 0, overdue: 0 }
+  for (const v of store.visits) {
+    if (v.status === 'planned') c.planned++
+    if (v.status === 'completed') c.done++
+    if (v.status === 'cancelled') c.cancelled++
+    if (v.is_overdue) c.overdue++
+  }
+  return c
+})
+const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / perPage.value)))
+const paged = computed(() => filtered.value.slice((page.value - 1) * perPage.value, page.value * perPage.value))
+const rangeText = computed(() => {
+  if (!filtered.value.length) return '0 visit'
+  const a = (page.value - 1) * perPage.value + 1
+  const b = Math.min(page.value * perPage.value, filtered.value.length)
+  return `${a}–${b} dari ${filtered.value.length} visit`
+})
+// Nomor halaman ringkas: 1 … 4 5 6 … 12
+const pageList = computed(() => {
+  const n = totalPages.value, cur = page.value
+  if (n <= 7) return Array.from({ length: n }, (_, i) => i + 1)
+  const out = [1]
+  const from = Math.max(2, cur - 1), to = Math.min(n - 1, cur + 1)
+  if (from > 2) out.push('…')
+  for (let i = from; i <= to; i++) out.push(i)
+  if (to < n - 1) out.push('…')
+  out.push(n)
+  return out
+})
+function goPage(p) {
+  if (typeof p !== 'number') return
+  page.value = Math.min(Math.max(1, p), totalPages.value)
+}
+// Data / filter berubah -> kembali ke halaman 1
+watch(() => [store.visits, search.value, onlyOverdue.value, perPage.value], () => { page.value = 1 })
+
+function thisWeek() {
+  const t = new Date()
+  const f = new Date(t); f.setDate(t.getDate() - ((t.getDay() + 6) % 7)) // Senin
+  const e = new Date(f); e.setDate(f.getDate() + 6)                     // Minggu
+  store.from = store.ymd(f); store.to = store.ymd(e); reload()
+}
+
+// Daftar (halaman aktif) dikelompokkan per tanggal
 const groups = computed(() => {
   const g = {}
-  for (const v of store.visits) {
+  for (const v of paged.value) {
     const k = (v.planned_at || v.start_at || '').slice(0, 10)
     ;(g[k] ||= []).push(v)
   }
@@ -347,6 +406,26 @@ async function doCancel() {
         </div>
         <span class="td-muted">{{ store.visits.length }} visit</span>
       </div>
+
+      <!-- Baris 2: ringkasan + cari -->
+      <div class="sub-bar">
+        <div class="sum-chips">
+          <button type="button" class="sum-chip" :class="{ on: !store.status && !onlyOverdue }"
+                  @click="store.status = ''; onlyOverdue = false; reload()">Semua <b>{{ summary.total }}</b></button>
+          <button type="button" class="sum-chip st-planned" :class="{ on: store.status === 'planned' && !onlyOverdue }"
+                  @click="store.status = 'planned'; onlyOverdue = false; reload()">New <b>{{ summary.planned }}</b></button>
+          <button type="button" class="sum-chip st-overdue" :class="{ on: onlyOverdue }"
+                  @click="onlyOverdue = !onlyOverdue">Terlewat <b>{{ summary.overdue }}</b></button>
+          <button type="button" class="sum-chip st-done" :class="{ on: store.status === 'completed' }"
+                  @click="store.status = 'completed'; onlyOverdue = false; reload()">Done <b>{{ summary.done }}</b></button>
+          <button type="button" class="btn-link this-week" @click="thisWeek">Minggu ini</button>
+        </div>
+        <div class="search-box">
+          <font-awesome-icon icon="magnifying-glass" />
+          <input v-model="search" placeholder="Cari customer / judul / kota..." />
+          <button v-if="search" type="button" class="clear-btn" @click="search = ''"><font-awesome-icon icon="xmark" /></button>
+        </div>
+      </div>
     </div>
 
     <!-- ── DAFTAR PER TANGGAL ── -->
@@ -355,6 +434,9 @@ async function doCancel() {
       <div v-else-if="!store.sales.length" class="td-center">Tidak ada sales bawahan yang bisa direncanakan.</div>
       <div v-else-if="!store.visits.length" class="td-center">
         <font-awesome-icon icon="inbox" size="2x" /><div class="mt-2">Belum ada visit di periode ini.</div>
+      </div>
+      <div v-else-if="!filtered.length" class="td-center">
+        <font-awesome-icon icon="magnifying-glass" size="2x" /><div class="mt-2">Tidak ada visit yang cocok dengan pencarian / filter.</div>
       </div>
 
       <template v-else>
@@ -373,6 +455,22 @@ async function doCancel() {
               <button class="btn-link danger" @click="openCancel(v)">Batalkan</button>
             </span>
             <span v-else></span>
+          </div>
+        </div>
+
+        <!-- ── PAGINATION ── -->
+        <div class="pager">
+          <span class="td-muted">Menampilkan {{ rangeText }}</span>
+          <div class="pager-right">
+            <select v-model.number="perPage" class="form-select-sm per-page">
+              <option :value="10">10 / halaman</option>
+              <option :value="20">20 / halaman</option>
+              <option :value="50">50 / halaman</option>
+            </select>
+            <button class="pg-btn" :disabled="page === 1" @click="goPage(page - 1)"><font-awesome-icon icon="chevron-left" /></button>
+            <button v-for="(p, i) in pageList" :key="i" class="pg-btn" :class="{ active: p === page, dots: p === '…' }"
+                    :disabled="p === '…'" @click="goPage(p)">{{ p }}</button>
+            <button class="pg-btn" :disabled="page === totalPages" @click="goPage(page + 1)"><font-awesome-icon icon="chevron-right" /></button>
           </div>
         </div>
       </template>
@@ -519,6 +617,28 @@ async function doCancel() {
 .btn-link { padding: 0; border: none; background: none; color: #6366f1; font-size: 0.8rem; font-weight: 600; cursor: pointer; text-decoration: underline; white-space: nowrap; }
 .btn-link.danger { color: #ef4444; }
 .row-actions { display: inline-flex; gap: 14px; align-items: center; }
+
+.sub-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-main); }
+.sum-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sum-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--border-main); background: var(--bg-input); color: var(--text-secondary, #475569); font-size: 0.76rem; font-weight: 600; cursor: pointer; }
+.sum-chip b { font-weight: 800; }
+.sum-chip.on { border-color: #6366f1; background: rgba(99,102,241,0.1); color: #4f46e5; }
+.sum-chip.st-overdue b { color: #e11d48; }
+.sum-chip.st-done b { color: #16a34a; }
+.sum-chip.st-planned b { color: #4f46e5; }
+.this-week { margin-left: 4px; font-size: 0.78rem; }
+.search-box { display: flex; align-items: center; gap: 8px; min-width: 240px; padding: 5px 10px; border: 1px solid var(--border-main); border-radius: 8px; background: var(--bg-input); color: var(--text-muted); }
+.search-box input { flex: 1; border: none; outline: none; background: transparent; color: var(--text-primary); font-size: 0.82rem; }
+.clear-btn { border: none; background: none; color: var(--text-muted); cursor: pointer; padding: 0 2px; }
+
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 4px 4px; margin-top: 6px; border-top: 1px solid var(--border-main); font-size: 0.8rem; }
+.pager-right { display: flex; align-items: center; gap: 4px; }
+.per-page { margin-right: 6px; }
+.pg-btn { min-width: 30px; height: 30px; padding: 0 8px; border: 1px solid var(--border-main); border-radius: 6px; background: var(--bg-card); color: var(--text-primary); font-size: 0.8rem; cursor: pointer; }
+.pg-btn:hover:not(:disabled) { border-color: #6366f1; color: #4f46e5; }
+.pg-btn.active { background: #6366f1; border-color: #6366f1; color: #fff; font-weight: 700; }
+.pg-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.pg-btn.dots { border: none; background: none; opacity: 1; }
 .btn-link:disabled { opacity: 0.4; }
 .list-card { padding: 8px 16px; }
 .day-group + .day-group { margin-top: 10px; }
