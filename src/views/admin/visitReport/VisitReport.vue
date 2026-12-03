@@ -132,6 +132,19 @@ watch([tab, companyId, teamKey, salesId, data], () => { page.value = 1 })
 function openSales(r) {
   salesId.value = String(r.sales_id)
 }
+// Detail per sales (rincian target per customer) -- buka / tutup
+const expanded = ref(new Set())
+const rowKey = r => `${r.sales_id}-${ckey(r)}`
+function toggleRow(r) {
+  const k = rowKey(r)
+  const s = new Set(expanded.value)
+  s.has(k) ? s.delete(k) : s.add(k)
+  expanded.value = s
+}
+function showList(r, which) {
+  salesId.value = String(r.sales_id)
+  tab.value = which
+}
 function openCompany(c) {
   companyId.value = String(c.company_id ?? 0)
   tab.value = 'sales'
@@ -168,6 +181,14 @@ function exportCsv() {
   for (const r of sortedRows.value) {
     add([r.company_name, r.name, r.team_label, r.plan_total, r.plan_done, r.overdue, r.cancelled, r.upcoming, r.compliance ?? '', r.visits_done, r.blind,
          r.customers, r.target_total, r.target_done, r.target_percent ?? '', r.target_label, r.flagged, r.avg_duration ?? ''])
+  }
+  add([])
+  add(['RINCIAN TARGET VISIT PER CUSTOMER'])
+  add(['Company', 'Sales', 'Customer', 'Status', 'Area', 'Target', 'Visit', 'Sisa', 'Progress %', 'Visit terakhir'])
+  for (const r of sortedRows.value) {
+    for (const c of r.target_customers ?? []) {
+      add([r.company_name, r.name, c.name, c.status === 'lead' ? 'Lead' : 'Customer', c.area ?? '', c.target, c.achieved, c.remaining, c.percent ?? 0, c.last_visit ?? ''])
+    }
   }
   add([])
   add(['VISIT BERMASALAH'])
@@ -351,9 +372,13 @@ function exportCsv() {
             </thead>
             <tbody v-for="g in salesByCompany" :key="g.key">
               <tr v-if="multiCompany" class="co-row"><td colspan="9"><font-awesome-icon icon="building" /> {{ g.name }} <span class="td-muted">· {{ g.rows.length }} sales</span></td></tr>
-              <tr v-for="r in g.rows" :key="r.sales_id + '-' + ckey(r)" class="clickable" title="Klik untuk filter sales ini" @click="openSales(r)">
+              <template v-for="r in g.rows" :key="rowKey(r)">
+              <tr class="clickable" :class="{ 'row-open': expanded.has(rowKey(r)) }" title="Klik untuk lihat detail" @click="toggleRow(r)">
                 <td>
-                  <div class="s-name">{{ r.name }}</div>
+                  <div class="s-name">
+                    <font-awesome-icon :icon="expanded.has(rowKey(r)) ? 'chevron-down' : 'chevron-right'" class="caret" />
+                    {{ r.name }}
+                  </div>
                   <div class="td-muted small">{{ r.team_label }}</div>
                 </td>
                 <td class="num">{{ r.plan_total }}</td>
@@ -376,6 +401,61 @@ function exportCsv() {
                 <td class="num" :class="{ 'warn-t': r.flagged }">{{ r.flagged }}</td>
                 <td class="num">{{ r.avg_duration !== null ? r.avg_duration + ' mnt' : '-' }}</td>
               </tr>
+
+              <!-- ── DETAIL SALES ── -->
+              <tr v-if="expanded.has(rowKey(r))" class="detail-row">
+                <td colspan="9">
+                  <div class="detail-box">
+                    <div class="detail-stats">
+                      <div><span>Target</span><b>{{ r.target_done }} / {{ r.target_total }}</b></div>
+                      <div><span>Customer</span><b>{{ r.customers_done }} / {{ r.customers_target }}</b></div>
+                      <div><span>Leads</span><b>{{ r.leads_done }} / {{ r.leads_target }}</b></div>
+                      <div><span>Customer dikunjungi</span><b>{{ r.customers }}</b></div>
+                      <div><span>Visit selesai</span><b>{{ r.visits_done }}</b><small v-if="r.blind"> ({{ r.blind }} blind)</small></div>
+                      <div class="detail-links">
+                        <button class="btn-link" :disabled="!r.overdue && !r.cancelled" @click.stop="showList(r, 'missed')">Lihat terlewat / batal ({{ r.overdue + r.cancelled }})</button>
+                        <button class="btn-link" :disabled="!r.flagged" @click.stop="showList(r, 'flagged')">Lihat bermasalah ({{ r.flagged }})</button>
+                      </div>
+                    </div>
+
+                    <div class="detail-title">Rincian Target Visit per customer</div>
+                    <div v-if="!r.target_customers?.length" class="td-muted small">Belum ada Target Visit untuk bulan ini.</div>
+                    <table v-else class="sub-table">
+                      <thead>
+                        <tr><th>Customer</th><th>Area</th><th class="num">Target</th><th class="num">Visit</th><th class="num">Sisa</th><th class="bar-col">Progress</th><th>Visit terakhir</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="c in r.target_customers" :key="c.partner_id">
+                          <td>{{ c.name }} <span v-if="c.status === 'lead'" class="chip info">Lead</span></td>
+                          <td class="td-muted">{{ c.area || '-' }}</td>
+                          <td class="num">{{ c.target }}</td>
+                          <td class="num good-t">{{ c.achieved }}</td>
+                          <td class="num" :class="{ 'bad-t': c.remaining }">{{ c.remaining }}</td>
+                          <td class="bar-col">
+                            <div class="bar"><div class="fill" :class="pctClass(c.percent)" :style="{ width: (c.percent ?? 0) + '%' }"></div></div>
+                            <span class="bar-text">{{ c.achieved }}/{{ c.target }} · {{ c.percent ?? 0 }}%</span>
+                          </td>
+                          <td>{{ c.last_visit ? fmtDate(c.last_visit) : '-' }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    <template v-if="r.extra_visits?.length">
+                      <div class="detail-title">Visit di luar target <span class="td-muted">(tidak menambah persen)</span></div>
+                      <table class="sub-table">
+                        <thead><tr><th>Customer</th><th>Area</th><th class="num">Visit</th><th>Visit terakhir</th></tr></thead>
+                        <tbody>
+                          <tr v-for="c in r.extra_visits" :key="c.partner_id">
+                            <td>{{ c.name }}</td><td class="td-muted">{{ c.area || '-' }}</td>
+                            <td class="num">{{ c.achieved }}</td><td>{{ c.last_visit ? fmtDate(c.last_visit) : '-' }}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </template>
+                  </div>
+                </td>
+              </tr>
+              </template>
             </tbody>
           </table>
         </div>
@@ -514,6 +594,20 @@ function exportCsv() {
 .pager-right { display: flex; align-items: center; gap: 6px; }
 .pg-btn { width: 30px; height: 30px; border: 1px solid var(--border-main); border-radius: 6px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; }
 .pg-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.caret { font-size: 0.65rem; color: #6366f1; margin-right: 4px; width: 10px; }
+.row-open td { background: rgba(99,102,241,0.05); }
+.detail-row > td { padding: 0 10px 12px; background: rgba(99,102,241,0.03); }
+.detail-box { border: 1px solid var(--border-main); border-radius: 10px; padding: 12px 14px; background: var(--bg-card); }
+.detail-stats { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; margin-bottom: 10px; }
+.detail-stats > div { display: flex; flex-direction: column; font-size: 0.72rem; color: var(--text-muted); }
+.detail-stats b { font-size: 1rem; color: var(--text-primary); }
+.detail-links { flex-direction: row !important; gap: 14px; margin-left: auto; }
+.btn-link { border: none; background: none; color: #4f46e5; font-size: 0.78rem; font-weight: 600; cursor: pointer; padding: 0; text-decoration: underline; }
+.btn-link:disabled { color: var(--text-muted); text-decoration: none; cursor: default; }
+.detail-title { font-size: 0.78rem; font-weight: 800; color: var(--text-primary); margin: 10px 0 6px; }
+.sub-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.sub-table th { text-align: left; padding: 6px 8px; font-size: 0.68rem; text-transform: uppercase; color: var(--text-muted); border-bottom: 1px solid var(--border-main); }
+.sub-table td { padding: 7px 8px; border-bottom: 1px dashed var(--border-main); }
 .co-row td { background: rgba(99,102,241,0.06); font-weight: 800; color: #4f46e5; font-size: 0.8rem; padding: 7px 10px; }
 .co-row svg, .co-icon { color: #6366f1; margin-right: 4px; }
 .company-select select { min-width: 220px; }
