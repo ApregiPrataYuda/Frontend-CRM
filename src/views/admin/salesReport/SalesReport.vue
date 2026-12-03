@@ -79,7 +79,7 @@ const summary = computed(() => {
   const sum = k => rows.value.reduce((a, r) => a + (Number(r[k]) || 0), 0)
   const t = sum('target'), a = sum('achieved')
   return {
-    target: t, achieved: a, remaining: Math.max(0, t - a),
+    target: t, achieved: a, tax: sum('tax'), total: sum('total'), remaining: Math.max(0, t - a),
     percent: t > 0 ? Math.round(a / t * 100) : null,
     invoices: sum('invoices'), refunds: sum('refunds'), customers: sum('customers'),
     so_count: sum('so_count'), so_amount: sum('so_amount'),
@@ -175,16 +175,16 @@ function exportCsv() {
   const add = arr => lines.push(arr.map(esc).join(';'))
   const n = v => Math.round(Number(v) || 0)
   add([`Sales Report ${monthLabel.value}`])
-  add(['Omzet = invoice posted sebelum pajak (dikurangi credit note)'])
+  add(['Omzet = invoice posted (dikurangi credit note). Target & pencapaian dihitung dari omzet SEBELUM pajak'])
   add([])
   add(['PER COMPANY'])
-  add(['Company', 'Sales', 'Target', 'Omzet', 'Sisa', '%', 'Invoice', 'SO', 'Nilai SO', 'Quotation', 'Nilai Quotation', 'Customer'])
-  for (const c of companyRows.value) add([c.company_name, c.sales, n(c.target), n(c.achieved), n(c.remaining), c.percent ?? '', c.invoices, c.so_count, n(c.so_amount), c.quo_count, n(c.quo_amount), c.customers])
+  add(['Company', 'Sales', 'Target', 'Omzet sblm pajak', 'Pajak', 'Total + pajak', 'Sisa', '%', 'Invoice', 'SO', 'Nilai SO', 'Quotation', 'Nilai Quotation', 'Customer'])
+  for (const c of companyRows.value) add([c.company_name, c.sales, n(c.target), n(c.achieved), n(c.tax), n(c.total), n(c.remaining), c.percent ?? '', c.invoices, c.so_count, n(c.so_amount), c.quo_count, n(c.quo_amount), c.customers])
   add([])
   add(['PER SALES'])
-  add(['Company', 'Sales', 'Tim', 'Target', 'Omzet', 'Sisa', '%', 'Status', 'Invoice', 'Credit note', 'Customer', 'SO', 'Nilai SO', 'Quotation', 'Nilai Quotation', 'Transaksi gagal'])
+  add(['Company', 'Sales', 'Tim', 'Target', 'Omzet sblm pajak', 'Pajak', 'Total + pajak', 'Sisa', '%', 'Status', 'Invoice', 'Credit note', 'Customer', 'SO', 'Nilai SO', 'Quotation', 'Nilai Quotation', 'Transaksi gagal'])
   for (const r of sortedRows.value) {
-    add([r.company_name, r.name, r.team_label, n(r.target), n(r.achieved), n(r.remaining), r.percent ?? '', r.status_label, r.invoices, n(r.refunds), r.customers,
+    add([r.company_name, r.name, r.team_label, n(r.target), n(r.achieved), n(r.tax), n(r.total), n(r.remaining), r.percent ?? '', r.status_label, r.invoices, n(r.refunds), r.customers,
          r.so_count, n(r.so_amount), r.quo_count, n(r.quo_amount), r.failed])
   }
   for (const r of sortedRows.value) {
@@ -195,11 +195,14 @@ function exportCsv() {
     add(['Customer', 'Target', 'Omzet', '%'])
     for (const c of d.customers) add([c.name, n(c.target), n(c.achieved), c.percent ?? ''])
     for (const c of d.other_customers) add([c.name + ' (di luar target)', '', n(c.achieved), ''])
+    add([])
+    add(['Invoice', 'Tanggal', 'Customer', 'SO', 'Sblm pajak', 'Pajak', 'Total', 'Pembayaran'])
+    for (const iv of d.invoices) add([iv.number, iv.date, iv.customer, iv.origin ?? '', n(iv.amount), n(iv.tax), n(iv.total), payLabel(iv.payment)])
   }
   add([])
   add(['PRODUK TERLARIS', productNote.value])
-  add(['Kode', 'Produk', 'Brand', 'Qty', 'Omzet', 'Customer'])
-  for (const p of products.value) add([p.code ?? '', p.name, p.brand ?? '', p.qty, n(p.amount), p.customers])
+  add(['Kode', 'Produk', 'Brand', 'Qty', 'Satuan', 'Isi karton', 'Qty karton', 'Omzet sblm pajak', 'Pajak', 'Total + pajak', 'Customer'])
+  for (const p of products.value) add([p.code ?? '', p.name, p.brand ?? '', p.qty, p.uom ?? '', p.carton_qty ?? '', p.cartons ?? '', n(p.amount), n(p.tax), n(p.total), p.customers])
 
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
   const a = document.createElement('a')
@@ -262,14 +265,18 @@ function exportCsv() {
       <!-- ── KARTU RINGKASAN ── -->
       <div class="kpi-grid">
         <div class="kpi kpi-main">
-          <div class="kpi-label"><font-awesome-icon icon="bullseye" /> Omzet vs Target</div>
+          <div class="kpi-label"><font-awesome-icon icon="bullseye" /> Omzet vs Target <span class="hint">(sebelum pajak)</span></div>
           <div class="kpi-value" :class="pctClass(summary.percent)">{{ summary.percent ?? '-' }}<small v-if="summary.percent !== null">%</small></div>
           <div class="bar"><div class="fill" :class="pctClass(summary.percent)" :style="{ width: Math.min(100, summary.percent ?? 0) + '%' }"></div></div>
           <div class="kpi-sub">{{ rpShort(summary.achieved) }} dari {{ rpShort(summary.target) }}</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label"><font-awesome-icon icon="file-invoice" /> Omzet (invoice)</div>
-          <div class="kpi-value sm">{{ rpShort(summary.achieved) }}</div>
+          <div class="kpi-label"><font-awesome-icon icon="file-invoice" /> Omzet + Pajak</div>
+          <div class="kpi-value sm">{{ rpShort(summary.total) }}</div>
+          <div class="kpi-sub tax-lines">
+            <span>Sblm pajak <b>{{ rpShort(summary.achieved) }}</b></span>
+            <span>Pajak <b>{{ rpShort(summary.tax) }}</b></span>
+          </div>
           <div class="kpi-sub">{{ summary.invoices }} invoice · {{ summary.customers }} customer<template v-if="summary.refunds"> · CN {{ rpShort(summary.refunds) }}</template></div>
         </div>
         <div class="kpi">
@@ -314,7 +321,7 @@ function exportCsv() {
         <div v-if="tab === 'company'" class="table-wrap">
           <table class="rpt-table">
             <thead>
-              <tr><th>Company</th><th class="num">Sales</th><th class="num">Target</th><th class="num">Omzet</th><th class="bar-col">Pencapaian</th>
+              <tr><th>Company</th><th class="num">Sales</th><th class="num">Target</th><th class="num">Omzet sblm pajak</th><th class="num">Pajak</th><th class="num">Total + pajak</th><th class="bar-col">Pencapaian</th>
                   <th class="num">Sisa</th><th class="num">SO</th><th class="num">Quotation</th><th class="num">Customer</th></tr>
             </thead>
             <tbody>
@@ -323,6 +330,8 @@ function exportCsv() {
                 <td class="num">{{ c.sales }}</td>
                 <td class="num">{{ rp(c.target) }}</td>
                 <td class="num good-t">{{ rp(c.achieved) }}</td>
+                <td class="num">{{ rp(c.tax) }}</td>
+                <td class="num">{{ rp(c.total) }}</td>
                 <td class="bar-col">
                   <div class="bar"><div class="fill" :class="pctClass(c.percent)" :style="{ width: Math.min(100, c.percent ?? 0) + '%' }"></div></div>
                   <span class="bar-text">{{ c.percent === null ? 'belum ada target' : c.percent + '%' }}</span>
@@ -341,11 +350,11 @@ function exportCsv() {
           <div v-if="!sortedRows.length" class="td-center">Tidak ada sales.</div>
           <table v-else class="rpt-table">
             <thead>
-              <tr><th>Sales</th><th class="num">Target</th><th class="num">Omzet</th><th class="bar-col">Pencapaian</th><th class="num">Sisa</th>
+              <tr><th>Sales</th><th class="num">Target</th><th class="num">Omzet sblm pajak</th><th class="num">Pajak</th><th class="num">Total + pajak</th><th class="bar-col">Pencapaian</th><th class="num">Sisa</th>
                   <th class="num">Invoice</th><th class="num">SO</th><th class="num">Quotation</th><th class="num">Gagal</th></tr>
             </thead>
             <tbody v-for="g in salesByCompany" :key="g.key">
-              <tr v-if="multiCompany" class="co-row"><td colspan="9"><font-awesome-icon icon="building" /> {{ g.name }} <span class="td-muted">· {{ g.rows.length }} sales</span></td></tr>
+              <tr v-if="multiCompany" class="co-row"><td colspan="11"><font-awesome-icon icon="building" /> {{ g.name }} <span class="td-muted">· {{ g.rows.length }} sales</span></td></tr>
               <template v-for="r in g.rows" :key="r.sales_id">
                 <tr class="clickable" :class="{ 'row-open': expanded.has(r.sales_id) }" title="Klik untuk lihat rincian" @click="toggleRow(r)">
                   <td>
@@ -356,6 +365,8 @@ function exportCsv() {
                   </td>
                   <td class="num">{{ rp(r.target) }}</td>
                   <td class="num good-t">{{ rp(r.achieved) }}</td>
+                  <td class="num">{{ rp(r.tax) }}</td>
+                  <td class="num">{{ rp(r.total) }}</td>
                   <td class="bar-col">
                     <template v-if="r.target">
                       <div class="bar"><div class="fill" :class="pctClass(r.percent)" :style="{ width: Math.min(100, r.percent ?? 0) + '%' }"></div></div>
@@ -372,7 +383,7 @@ function exportCsv() {
 
                 <!-- ── DETAIL SALES ── -->
                 <tr v-if="expanded.has(r.sales_id)" class="detail-row">
-                  <td colspan="9">
+                  <td colspan="11">
                     <div class="detail-box">
                       <div v-if="details[r.sales_id]?.loading" class="td-center small-pad"><div class="spinner-custom"></div></div>
                       <template v-else-if="details[r.sales_id]?.data">
@@ -426,12 +437,14 @@ function exportCsv() {
                               <div class="detail-title">Produk terlaris</div>
                               <div v-if="!d.products.length" class="td-muted small">Belum ada penjualan.</div>
                               <table v-else class="sub-table">
-                                <thead><tr><th>Produk</th><th class="num">Qty</th><th class="num">Omzet</th></tr></thead>
+                                <thead><tr><th>Produk</th><th class="num">Qty</th><th class="num">Karton</th><th class="num">Sblm pajak</th><th class="num">+ Pajak</th></tr></thead>
                                 <tbody>
                                   <tr v-for="p in d.products.slice(0, 10)" :key="p.product_id">
                                     <td><span v-if="p.code" class="td-muted">[{{ p.code }}]</span> {{ p.name }}<div v-if="p.brand" class="td-muted small">{{ p.brand }}</div></td>
-                                    <td class="num">{{ num(p.qty) }}</td>
+                                    <td class="num">{{ num(p.qty) }} <span class="td-muted small">{{ p.uom || '' }}</span></td>
+                                    <td class="num">{{ p.cartons !== null ? num(p.cartons) + ' ctn' : '-' }}</td>
                                     <td class="num">{{ rpShort(p.amount) }}</td>
+                                    <td class="num">{{ rpShort(p.total) }}</td>
                                   </tr>
                                 </tbody>
                               </table>
@@ -442,7 +455,7 @@ function exportCsv() {
                           <div v-if="!d.invoices.length" class="td-muted small">Belum ada invoice.</div>
                           <div v-else class="inv-scroll">
                             <table class="sub-table">
-                              <thead><tr><th>Tanggal</th><th>No. Invoice</th><th>Customer</th><th>SO</th><th class="num">Nilai (sblm pajak)</th><th>Jatuh tempo</th><th>Pembayaran</th></tr></thead>
+                              <thead><tr><th>Tanggal</th><th>No. Invoice</th><th>Customer</th><th>SO</th><th class="num">Sblm pajak</th><th class="num">Pajak</th><th class="num">Total</th><th>Jatuh tempo</th><th>Pembayaran</th></tr></thead>
                               <tbody>
                                 <tr v-for="iv in d.invoices" :key="iv.id">
                                   <td>{{ fmtDate(iv.date) }}</td>
@@ -450,6 +463,8 @@ function exportCsv() {
                                   <td>{{ iv.customer }}</td>
                                   <td class="td-muted">{{ iv.origin || '-' }}</td>
                                   <td class="num" :class="{ 'bad-t': iv.amount < 0 }">{{ rp(iv.amount) }}</td>
+                                  <td class="num">{{ rp(iv.tax) }}</td>
+                                  <td class="num" :class="{ 'bad-t': iv.total < 0 }"><b>{{ rp(iv.total) }}</b></td>
                                   <td>{{ fmtDate(iv.due) }}</td>
                                   <td><span class="chip" :class="payClass(iv.payment)">{{ payLabel(iv.payment) }}</span></td>
                                 </tr>
@@ -473,14 +488,20 @@ function exportCsv() {
           <div v-if="salesId && details[Number(salesId)]?.loading" class="td-center"><div class="spinner-custom"></div></div>
           <div v-else-if="!products.length" class="td-center">Belum ada penjualan di bulan ini.</div>
           <table v-else class="rpt-table">
-            <thead><tr><th>#</th><th>Produk</th><th>Brand</th><th class="num">Qty</th><th class="num">Omzet</th><th class="bar-col">Porsi</th><th class="num">Customer</th></tr></thead>
+            <thead><tr><th>#</th><th>Produk</th><th>Brand</th><th class="num">Qty</th><th class="num">Karton</th><th class="num">Omzet sblm pajak</th><th class="num">Pajak</th><th class="num">Total + pajak</th><th class="bar-col">Porsi</th><th class="num">Customer</th></tr></thead>
             <tbody>
               <tr v-for="(p, i) in products" :key="p.product_id">
                 <td class="td-muted">{{ i + 1 }}</td>
                 <td><span v-if="p.code" class="td-muted">[{{ p.code }}]</span> {{ p.name }}</td>
                 <td>{{ p.brand || '-' }}</td>
-                <td class="num">{{ num(p.qty) }}</td>
+                <td class="num">{{ num(p.qty) }} <span class="td-muted small">{{ p.uom || '' }}</span></td>
+                <td class="num">
+                  <template v-if="p.cartons !== null">{{ num(p.cartons) }} ctn<div class="td-muted small">isi {{ num(p.carton_qty) }}</div></template>
+                  <span v-else class="td-muted">-</span>
+                </td>
                 <td class="num good-t">{{ rp(p.amount) }}</td>
+                <td class="num">{{ rp(p.tax) }}</td>
+                <td class="num">{{ rp(p.total) }}</td>
                 <td class="bar-col">
                   <div class="bar"><div class="fill info" :style="{ width: (products[0].amount > 0 ? Math.max(0, p.amount / products[0].amount * 100) : 0) + '%' }"></div></div>
                 </td>
@@ -531,6 +552,9 @@ function exportCsv() {
 .kpi-value.muted { color: var(--text-muted); }
 @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
 
+.hint { font-weight: 500; font-size: 0.68rem; }
+.tax-lines { display: flex; gap: 12px; flex-wrap: wrap; }
+.tax-lines b { color: var(--text-primary); }
 .alert-fail { margin-bottom: 12px; padding: 10px 14px; border-radius: 10px; background: rgba(239,68,68,0.08); color: #b91c1c; font-size: 0.82rem; }
 
 .list-card { padding: 12px 16px; }
