@@ -150,6 +150,43 @@ function thisWeek() {
   store.from = store.ymd(f); store.to = store.ymd(e); reload()
 }
 
+// ── KONTAK: info telepon + tambah kontak baru ──
+const contactLabel = c => [c.name, c.function, c.phone].filter(Boolean).join(' · ')
+const selectedContact = computed(() => (options.value?.contacts ?? []).find(c => c.id === form.value?.contact_id) || null)
+const newContact = ref({ open: false, saving: false, name: '', function: '', phone: '', email: '' })
+function openNewContact() {
+  newContact.value = { open: true, saving: false, name: '', function: '', phone: '', email: '' }
+}
+async function saveNewContact() {
+  const n = newContact.value
+  if (!n.name.trim()) return toast.error('Nama kontak wajib diisi.')
+  if (!form.value?.partner?.id) return toast.error('Pilih customer dulu.')
+  n.saving = true
+  try {
+    const res = await api.post('/mobile/visits/contacts', {
+      partner_id: form.value.partner.id,
+      sales_id: store.salesId,
+      name: n.name.trim(),
+      function: n.function.trim() || undefined,
+      phone: n.phone.trim() || undefined,
+      email: n.email.trim() || undefined,
+    })
+    const c = res.data?.data
+    if (c?.id) {
+      if (!options.value) options.value = { contacts: [] }
+      options.value.contacts = [...(options.value.contacts ?? []).filter(x => x.id !== c.id), c]
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+      form.value.contact_id = c.id
+    }
+    n.open = false
+    toast.success(res.data?.message || 'Kontak berhasil ditambahkan.')
+  } catch (e) {
+    toast.error(apiErr(e, 'Gagal menambah kontak'))
+  } finally {
+    n.saving = false
+  }
+}
+
 // Daftar (halaman aktif) dikelompokkan per tanggal
 const groups = computed(() => {
   const g = {}
@@ -185,6 +222,7 @@ function openForm() {
     agendas: [{ ref_type: 'new_visit', ref_number: '', description: '' }],
   }
   editId.value = null
+  newContact.value.open = false
   custSearch.value = ''; custOpts.value = []; options.value = null
   showForm.value = true
   loadCustomers()
@@ -250,6 +288,7 @@ async function openEdit(v) {
     }
     options.value = await store.formOptions(d.customer?.id)
     editId.value = v.id
+    newContact.value.open = false
     showForm.value = true
   } catch (e) {
     console.error('[VisitPlanning] openEdit', e)
@@ -517,11 +556,55 @@ async function doCancel() {
           </select>
         </div>
         <div class="full">
-          <label class="form-label">Kontak</label>
+          <div class="contact-head">
+            <label class="form-label mb-0">Kontak</label>
+            <button v-if="options && !newContact.open" type="button" class="btn-link" @click="openNewContact">
+              <font-awesome-icon icon="plus" /> Kontak baru
+            </button>
+          </div>
           <select v-model="form.contact_id" class="form-input" :disabled="!options">
             <option :value="null">— tanpa kontak —</option>
-            <option v-for="c in (options?.contacts ?? [])" :key="c.id" :value="c.id">{{ c.name }}<template v-if="c.function"> · {{ c.function }}</template></option>
+            <option v-for="c in (options?.contacts ?? [])" :key="c.id" :value="c.id">{{ contactLabel(c) }}</option>
           </select>
+
+          <!-- Info kontak terpilih: telepon & email -->
+          <div v-if="selectedContact" class="contact-info">
+            <span><font-awesome-icon icon="user" /> {{ selectedContact.name }}<template v-if="selectedContact.function"> · {{ selectedContact.function }}</template></span>
+            <a v-if="selectedContact.phone" :href="`tel:${selectedContact.phone}`"><font-awesome-icon icon="phone" /> {{ selectedContact.phone }}</a>
+            <span v-if="selectedContact.office_phone"><font-awesome-icon icon="phone" /> {{ selectedContact.office_phone }} (kantor)</span>
+            <span v-if="selectedContact.email"><font-awesome-icon icon="envelope" /> {{ selectedContact.email }}</span>
+            <span v-if="!selectedContact.phone && !selectedContact.office_phone" class="td-muted">Belum ada nomor telepon</span>
+          </div>
+
+          <!-- Form kontak baru (dibuat di Odoo, langsung terpilih) -->
+          <div v-if="newContact.open" class="new-contact">
+            <div class="new-contact-title">Kontak baru · {{ form.partner?.name }}</div>
+            <div class="nc-grid">
+              <div>
+                <label class="form-label">Nama <span class="req">*</span></label>
+                <input v-model="newContact.name" class="form-input" placeholder="mis. Ibu Mareola" maxlength="128" />
+              </div>
+              <div>
+                <label class="form-label">Jabatan</label>
+                <input v-model="newContact.function" class="form-input" placeholder="mis. Owner / Purchasing" maxlength="128" />
+              </div>
+              <div>
+                <label class="form-label">No. HP / Telepon</label>
+                <input v-model="newContact.phone" class="form-input" placeholder="08xxxxxxxxxx" inputmode="tel" maxlength="32" />
+              </div>
+              <div>
+                <label class="form-label">Email</label>
+                <input v-model="newContact.email" class="form-input" placeholder="opsional" type="email" maxlength="128" />
+              </div>
+            </div>
+            <div class="nc-actions">
+              <button type="button" class="btn-toolbar btn-outline-purple" :disabled="newContact.saving" @click="newContact.open = false">Batal</button>
+              <button type="button" class="btn-toolbar btn-purple" :disabled="newContact.saving" @click="saveNewContact">
+                <font-awesome-icon :icon="newContact.saving ? 'spinner' : 'floppy-disk'" :spin="newContact.saving" />
+                {{ newContact.saving ? 'Menyimpan ke Odoo...' : 'Simpan kontak' }}
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="full">
@@ -617,6 +700,17 @@ async function doCancel() {
 .btn-link { padding: 0; border: none; background: none; color: #6366f1; font-size: 0.8rem; font-weight: 600; cursor: pointer; text-decoration: underline; white-space: nowrap; }
 .btn-link.danger { color: #ef4444; }
 .row-actions { display: inline-flex; gap: 14px; align-items: center; }
+
+.contact-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.contact-info { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 6px; padding: 7px 10px; border-radius: 8px; background: rgba(99,102,241,0.06); font-size: 0.78rem; color: var(--text-primary); }
+.contact-info a { color: #4f46e5; text-decoration: none; font-weight: 600; }
+.contact-info svg { margin-right: 4px; color: #6366f1; }
+.new-contact { margin-top: 10px; padding: 12px; border: 1px dashed #6366f1; border-radius: 10px; background: rgba(99,102,241,0.04); }
+.new-contact-title { font-size: 0.8rem; font-weight: 700; color: #4f46e5; margin-bottom: 8px; }
+.nc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.nc-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.req { color: #ef4444; }
+@media (max-width: 600px) { .nc-grid { grid-template-columns: 1fr; } }
 
 .sub-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-main); }
 .sum-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
