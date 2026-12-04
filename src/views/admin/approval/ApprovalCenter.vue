@@ -262,7 +262,16 @@ function onImgError(e) { e.target.classList.add('img-broken') }
                 <dt>Customer Code</dt><dd>{{ store.detail.customer?.customer_code || '-' }}</dd>
                 <dt>Alamat</dt><dd>{{ store.detail.customer?.address || '-' }}</dd>
                 <dt>NPWP</dt><dd>{{ store.detail.customer?.npwp || '-' }}</dd>
-                <dt>Telepon</dt><dd>{{ store.detail.customer?.phone || '-' }}</dd>
+                <!-- <dt>Telepon</dt><dd>{{ store.detail.customer?.phone || '-' }}</dd> -->
+                <dt>Telepon</dt>
+                <dd>
+                  <template v-if="store.detail.customer?.phones?.length">
+                    <div v-for="p in store.detail.customer.phones" :key="p.value">
+                      {{ p.value }}<span v-if="p.label" class="td-muted"> · {{ p.label }}</span>
+                    </div>
+                  </template>
+                  <template v-else>-</template>
+                </dd>
                 <dt>Email</dt><dd>{{ store.detail.customer?.email || '-' }}</dd>
               </dl>
               <div class="sec-title">Konfirmasi customer</div>
