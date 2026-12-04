@@ -107,11 +107,12 @@ const filtered = computed(() => {
     .sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
 })
 const summary = computed(() => {
-  const c = { total: store.visits.length, planned: 0, done: 0, cancelled: 0, overdue: 0 }
+  const c = { total: store.visits.length, planned: 0, done: 0, cancelled: 0, skipped: 0, overdue: 0 }
   for (const v of store.visits) {
     if (v.status === 'planned') c.planned++
     if (v.status === 'completed') c.done++
     if (v.status === 'cancelled') c.cancelled++
+    if (v.status === 'skipped') c.skipped++
     if (v.is_overdue) c.overdue++
   }
   return c
@@ -197,7 +198,10 @@ const groups = computed(() => {
   return Object.entries(g).sort(([a], [b]) => a.localeCompare(b))
 })
 const dayLabel = d => new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })
-const statusClass = s => ({ planned: 'st-planned', in_progress: 'st-progress', completed: 'st-done', cancelled: 'st-cancel' }[s] || 'st-planned')
+const statusClass = s => ({ planned: 'st-planned', in_progress: 'st-progress', completed: 'st-done', cancelled: 'st-cancel', skipped: 'st-skip' }[s] || 'st-planned')
+// Skip visit (VS-14): waktu skip & tanggal jadwal ulang
+const fmtDateTime = iso => iso ? new Date(iso).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
+const rescheduledVisit = v => v.skip?.rescheduled_to_id ? store.visits.find(x => x.id === v.skip.rescheduled_to_id) : null
 
 function shiftWeek(n) {
   const f = new Date(store.from); f.setDate(f.getDate() + 7 * n)
@@ -487,6 +491,7 @@ async function doCancel() {
             <option value="in_progress">Checked-in</option>
             <option value="completed">Done</option>
             <option value="cancelled">Cancelled</option>
+            <option value="skipped">Skipped</option>
           </select>
         </div>
         <span class="td-muted">{{ store.visits.length }} visit</span>
@@ -503,6 +508,8 @@ async function doCancel() {
                   @click="onlyOverdue = !onlyOverdue">Terlewat <b>{{ summary.overdue }}</b></button>
           <button type="button" class="sum-chip st-done" :class="{ on: store.status === 'completed' }"
                   @click="store.status = 'completed'; onlyOverdue = false; reload()">Done <b>{{ summary.done }}</b></button>
+          <button type="button" class="sum-chip st-skip" :class="{ on: store.status === 'skipped' }"
+                  @click="store.status = 'skipped'; onlyOverdue = false; reload()">Skipped <b>{{ summary.skipped }}</b></button>
           <button type="button" class="btn-link this-week" @click="thisWeek">Minggu ini</button>
         </div>
         <div class="search-box">
@@ -533,6 +540,22 @@ async function doCancel() {
               <div class="v-title">{{ v.customer?.name }} <span v-if="v.customer?.is_lead" class="lead-chip">Lead</span></div>
               <div class="td-muted">{{ v.title || '-' }}<span v-if="v.city"> · {{ v.city }}</span><span v-if="v.agenda_count"> · {{ v.agenda_count }} agenda</span></div>
               <div v-if="v.is_overdue" class="overdue-text">Terlewat, belum dikunjungi</div>
+              <!-- Info skip visit: alasan, catatan, waktu, jadwal ulang, foto toko -->
+              <div v-if="v.status === 'skipped' && v.skip" class="skip-box">
+                <div>
+                  <font-awesome-icon icon="circle-info" /> <b>Di-skip · {{ v.skip.reason_label }}</b>
+                  <span v-if="v.skip.skipped_at" class="td-muted"> · {{ fmtDateTime(v.skip.skipped_at) }}</span>
+                </div>
+                <div v-if="v.skip.note" class="skip-note">"{{ v.skip.note }}"</div>
+                <div v-if="v.skip.rescheduled_to_id" class="td-muted">
+                  Dijadwal ulang<span v-if="rescheduledVisit(v)"> ke {{ fmtDateTime(rescheduledVisit(v).planned_at || rescheduledVisit(v).start_at) }}</span>
+                </div>
+                <div v-if="v.skip.photos?.length" class="skip-photos">
+                  <a v-for="(u, i) in v.skip.photos" :key="i" :href="u" target="_blank" rel="noopener" title="Buka foto">
+                    <img :src="u" alt="Foto toko" loading="lazy" />
+                  </a>
+                </div>
+              </div>
             </div>
             <span class="status-chip" :class="statusClass(v.status)">{{ v.status_label }}</span>
             <span v-if="v.status === 'planned'" class="row-actions">
@@ -806,6 +829,12 @@ async function doCancel() {
 .st-progress { background: rgba(245,158,11,0.15); color: #b45309; }
 .st-done { background: rgba(22,163,74,0.15); color: #15803d; }
 .st-cancel { background: rgba(100,116,139,0.15); color: #475569; }
+.st-skip { background: rgba(234,88,12,0.13); color: #c2410c; }
+.sum-chip.st-skip b { color: #ea580c; }
+.skip-box { margin-top: 6px; padding: 6px 10px; border-left: 3px solid #ea580c; background: rgba(234,88,12,0.06); border-radius: 6px; font-size: 12.5px; }
+.skip-note { font-style: italic; margin-top: 2px; }
+.skip-photos { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.skip-photos img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; border: 1px solid rgba(0,0,0,0.1); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 .form-grid .full { grid-column: 1 / -1; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
