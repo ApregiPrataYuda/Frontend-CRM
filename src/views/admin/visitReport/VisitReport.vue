@@ -86,7 +86,7 @@ const summary = computed(() => {
   const tT = sum('target_total')
   return {
     plan_total: sum('plan_total'), plan_done: sum('plan_done'), overdue: sum('overdue'),
-    cancelled: sum('cancelled'), upcoming: sum('upcoming'),
+    cancelled: sum('cancelled'), skipped: sum('skipped'), upcoming: sum('upcoming'),
     compliance: due > 0 ? Math.round(sum('plan_done') / due * 100) : null,
     visits_done: sum('visits_done'), blind: sum('blind'),
     target_total: tT, target_done: sum('target_done'),
@@ -274,7 +274,7 @@ function exportCsv() {
         <div class="kpi clickable" @click="tab = 'missed'">
           <div class="kpi-label"><font-awesome-icon icon="hourglass-half" /> Terlewat</div>
           <div class="kpi-value bad">{{ summary.overdue }}</div>
-          <div class="kpi-sub">{{ summary.cancelled }} dibatalkan · {{ summary.upcoming }} akan datang</div>
+          <div class="kpi-sub">{{ summary.cancelled }} dibatalkan · {{ summary.skipped }} di-skip · {{ summary.upcoming }} akan datang</div>
         </div>
         <div class="kpi clickable" @click="tab = 'flagged'">
           <div class="kpi-label"><font-awesome-icon icon="location-dot" /> Visit Bermasalah</div>
@@ -487,7 +487,7 @@ function exportCsv() {
           <div v-if="!missed.length" class="td-center"><font-awesome-icon icon="circle-check" size="2x" class="good-t" /><div class="mt-2">Tidak ada visit terlewat / dibatalkan.</div></div>
           <table v-else class="rpt-table">
             <thead>
-              <tr><th v-if="multiCompany">Company</th><th>Jadwal</th><th>Sales</th><th>Customer</th><th>Status</th><th>Alasan batal</th><th>Dijadwal ulang</th></tr>
+              <tr><th v-if="multiCompany">Company</th><th>Jadwal</th><th>Sales</th><th>Customer</th><th>Status</th><th>Alasan batal / skip</th><th>Dijadwal ulang</th></tr>
             </thead>
             <tbody>
               <tr v-for="v in pagedList" :key="v.id">
@@ -497,7 +497,7 @@ function exportCsv() {
                 <td>{{ v.customer }}</td>
                 <td><span class="chip" :class="v.status === 'overdue' ? 'bad' : 'muted'">{{ v.label }}</span></td>
                 <td>{{ v.remark || '-' }}</td>
-                <td>{{ v.status === 'cancelled' ? (v.rescheduled ? 'Ya' : 'Tidak') : '-' }}</td>
+                <td>{{ v.status !== 'overdue' ? (v.rescheduled ? 'Ya' : 'Tidak') : '-' }}</td>
               </tr>
             </tbody>
           </table>
