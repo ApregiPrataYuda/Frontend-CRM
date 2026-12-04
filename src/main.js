@@ -221,7 +221,8 @@ import {
   faPowerOff,
   faChartBar,
   faArrowsToCircle,
-  faUsersViewfinder
+  faUsersViewfinder,
+  faWarehouse,
 } from '@fortawesome/free-solid-svg-icons'
 
 library.add(
@@ -430,7 +431,8 @@ library.add(
   faBullhorn,
   faPowerOff,
   faArrowsToCircle,
-  faUsersViewfinder
+  faUsersViewfinder,
+  faWarehouse
 )
 
 const app = createApp(App)
