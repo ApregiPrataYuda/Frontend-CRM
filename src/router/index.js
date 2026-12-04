@@ -421,9 +421,28 @@ const routes = [
         }
       },
 
-    
 
-      
+      {
+        path: 'target-visit-web',
+        name: 'Target Visit',
+        component: () =>
+          import('@/views/admin/target/VisitTargetWeb.vue'),
+        meta: {
+          role: [3], title: 'Target Visit'
+        }
+      },
+
+
+     {
+        path: 'target-sales-web',
+        name: 'Target Sales',
+        component: () =>
+          import('@/views/admin/target/SalesTargetWeb.vue'),
+        meta: {
+          role: [3], title: 'Target Sales'
+        }
+      },
+
 
 
       // ── Notification Center: SENGAJA tidak dikasih `role` meta --
