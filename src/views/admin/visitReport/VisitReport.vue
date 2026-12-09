@@ -131,7 +131,10 @@ const salesByCompany = computed(() => {
 })
 
 // ── LIST: BERMASALAH & TERLEWAT (paginasi) ──
-const flagged = computed(() => (data.value?.flagged ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id)))
+const onlyCheckoutFar = ref(false)
+const flagged = computed(() => (data.value?.flagged ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id)
+  && (!onlyCheckoutFar.value || v.checkout_far)))
+const checkoutFarCount = computed(() => (data.value?.flagged ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id) && v.checkout_far).length)
 const missed = computed(() => (data.value?.missed ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id)))
 // Skip & No order (Visit Tasks)
 const issueType = ref('') // '' | skipped | no_order
@@ -144,7 +147,7 @@ const perPage = 20
 const activeList = computed(() => (tab.value === 'flagged' ? flagged.value : tab.value === 'missed' ? missed.value : tab.value === 'issues' ? issues.value : []))
 const totalPages = computed(() => Math.max(1, Math.ceil(activeList.value.length / perPage)))
 const pagedList = computed(() => activeList.value.slice((page.value - 1) * perPage, page.value * perPage))
-watch([tab, companyId, teamKey, salesId, data, issueType, issueTask], () => { page.value = 1 })
+watch([tab, companyId, teamKey, salesId, data, issueType, issueTask, onlyCheckoutFar], () => { page.value = 1 })
 
 function openSales(r) {
   salesId.value = String(r.sales_id)
@@ -230,8 +233,8 @@ function exportCsv() {
   }
   add([])
   add(['VISIT BERMASALAH'])
-  add(['Company', 'Tanggal', 'Sales', 'Customer', 'Check-in', 'Check-out', 'Jarak check-in (m)', 'Durasi (menit)', 'Catatan'])
-  for (const v of flagged.value) add([v.company_name, v.date, v.sales, v.customer, fmtTime(v.check_in_at), fmtTime(v.check_out_at), v.distance_m ?? '', v.duration ?? '', v.flags.join(', ')])
+  add(['Company', 'Tanggal', 'Sales', 'Customer', 'Check-in', 'Check-out', 'Jarak check-in (m)', 'Jarak check-out (m)', 'Durasi (menit)', 'Catatan'])
+  for (const v of flagged.value) add([v.company_name, v.date, v.sales, v.customer, fmtTime(v.check_in_at), fmtTime(v.check_out_at), v.distance_m ?? '', v.checkout_distance_m ?? '', v.duration ?? '', v.flags.join(', ')])
   add([])
   add(['TERLEWAT & DIBATALKAN'])
   add(['Company', 'Jadwal', 'Sales', 'Customer', 'Status', 'Alasan batal', 'Dijadwal ulang'])
@@ -372,6 +375,9 @@ function exportCsv() {
               <option value="order">Order</option>
             </select>
           </div>
+          <label v-if="tab === 'flagged'" class="chk-inline">
+            <input v-model="onlyCheckoutFar" type="checkbox" /> Hanya check-out di luar lokasi ({{ checkoutFarCount }})
+          </label>
           <select v-if="tab === 'sales' || tab === 'tasks'" v-model="sortBy" class="form-select-sm">
             <option v-if="tab === 'tasks'" value="tasks">Urut: tugas lengkap terendah</option>
             <option v-if="tab === 'tasks'" value="strike">Urut: strike rate terendah</option>
@@ -650,7 +656,7 @@ function exportCsv() {
           <div v-if="!flagged.length" class="td-center"><font-awesome-icon icon="circle-check" size="2x" class="good-t" /><div class="mt-2">Tidak ada visit bermasalah di bulan ini.</div></div>
           <table v-else class="rpt-table">
             <thead>
-              <tr><th v-if="multiCompany">Company</th><th>Tanggal</th><th>Sales</th><th>Customer</th><th>Check-in / out</th><th class="num">Jarak</th><th class="num">Durasi</th><th>Catatan</th></tr>
+              <tr><th v-if="multiCompany">Company</th><th>Tanggal</th><th>Sales</th><th>Customer</th><th>Check-in / out</th><th class="num">Jarak in / out</th><th class="num">Durasi</th><th>Catatan</th></tr>
             </thead>
             <tbody>
               <tr v-for="v in pagedList" :key="v.id">
@@ -659,9 +665,13 @@ function exportCsv() {
                 <td>{{ v.sales }}</td>
                 <td>{{ v.customer }} <span v-if="v.blind" class="chip muted">Blind</span></td>
                 <td>{{ fmtTime(v.check_in_at) }} – {{ fmtTime(v.check_out_at) }}</td>
-                <td class="num" :class="{ 'bad-t': v.distance_m > data.settings.radius_m }">{{ fmtDist(v.distance_m) }}</td>
+                <td class="num">
+                  <span :class="{ 'bad-t': v.distance_m > data.settings.radius_m }">{{ fmtDist(v.distance_m) }}</span>
+                  <span class="td-muted"> / </span>
+                  <span :class="{ 'warn-t': v.checkout_far }">{{ fmtDist(v.checkout_distance_m) }}</span>
+                </td>
                 <td class="num" :class="{ 'warn-t': v.duration !== null && v.duration < data.settings.short_minutes && (v.distance_m === null || v.distance_m >= (data.settings.trusted_radius_m ?? 15)) }">{{ v.duration !== null ? v.duration + ' mnt' : '-' }}</td>
-                <td><span v-for="f in v.flags" :key="f" class="chip warn">{{ f }}</span></td>
+                <td><span v-for="f in v.flags" :key="f" class="chip" :class="f.startsWith('Check-out') ? 'muted' : 'warn'">{{ f }}</span></td>
               </tr>
             </tbody>
           </table>
@@ -705,6 +715,7 @@ function exportCsv() {
 <style scoped>
 .visit-report { --text-muted: #64748b; }
 .tasks-note { padding: 0 4px 10px; }
+.chk-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: #475569; cursor: pointer; }
 .reasons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 0 4px 12px; }
 .reasons .detail-title { width: 100%; margin: 0 0 2px; }
 .tk { text-align: center; width: 46px; }
