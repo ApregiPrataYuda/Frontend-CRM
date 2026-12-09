@@ -5,6 +5,7 @@
  *  - Kepatuhan Visit Plan per sales
  *  - Pencapaian Target Visit
  *  - Visit bermasalah (lokasi / durasi) + Terlewat & Dibatalkan
+ *  - Visit Tasks: kepatuhan tugas, strike rate, nilai order, rak terhitung, Skip & No Order
  */
 import { ref, computed, watch, onMounted } from 'vue'
 import { useToast } from 'vue-toastification'
@@ -23,7 +24,7 @@ const data = ref(null)
 const companyId = ref('') // '' = semua company
 const teamKey = ref('')
 const salesId = ref('')
-const tab = ref('company') // company | sales | flagged | missed
+const tab = ref('company') // company | sales | tasks | issues | flagged | missed
 const sortBy = ref('compliance')
 
 async function load() {
@@ -92,6 +93,13 @@ const summary = computed(() => {
     target_total: tT, target_done: sum('target_done'),
     target_percent: tT > 0 ? Math.min(100, Math.round(sum('target_done') / tT * 100)) : null,
     flagged: flagged.value.length,
+    // Visit Tasks
+    task_visits: sum('task_visits'), tasks_complete: sum('tasks_complete'),
+    tasks_complete_pct: sum('task_visits') ? Math.round(sum('tasks_complete') / sum('task_visits') * 100) : null,
+    orders: sum('orders'), strike_rate: sum('task_visits') ? Math.round(sum('orders') / sum('task_visits') * 100) : null,
+    order_value: sum('order_value'), avg_order_value: sum('task_visits') ? Math.round(sum('order_value') / sum('task_visits')) : null,
+    no_order: sum('no_order'), task_skips: sum('task_skips'),
+    racks_total: sum('racks_total'), racks_counted: sum('racks_counted'),
   }
 })
 
@@ -104,6 +112,9 @@ const sortedRows = computed(() => {
     target: (a, b) => nz(a.target_percent) - nz(b.target_percent),
     overdue: (a, b) => b.overdue - a.overdue,
     flagged: (a, b) => b.flagged - a.flagged,
+    tasks: (a, b) => nz(a.tasks_complete_pct) - nz(b.tasks_complete_pct),
+    strike: (a, b) => nz(a.strike_rate) - nz(b.strike_rate),
+    value: (a, b) => (b.order_value || 0) - (a.order_value || 0),
     name: (a, b) => a.name.localeCompare(b.name),
   }[sortBy.value]
   return r.sort((a, b) => (a.company_name || '').localeCompare(b.company_name || '') || by(a, b) || a.name.localeCompare(b.name))
@@ -122,12 +133,18 @@ const salesByCompany = computed(() => {
 // ── LIST: BERMASALAH & TERLEWAT (paginasi) ──
 const flagged = computed(() => (data.value?.flagged ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id)))
 const missed = computed(() => (data.value?.missed ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id)))
+// Skip & No order (Visit Tasks)
+const issueType = ref('') // '' | skipped | no_order
+const issueTask = ref('')
+const issues = computed(() => (data.value?.task_issues ?? []).filter(v => inCompany(v) && visibleIds.value.has(v.sales_id)
+  && (!issueType.value || v.type === issueType.value) && (!issueTask.value || v.task === issueTask.value)))
+const reasons = computed(() => data.value?.task_reasons ?? [])
 const page = ref(1)
 const perPage = 20
-const activeList = computed(() => (tab.value === 'flagged' ? flagged.value : tab.value === 'missed' ? missed.value : []))
+const activeList = computed(() => (tab.value === 'flagged' ? flagged.value : tab.value === 'missed' ? missed.value : tab.value === 'issues' ? issues.value : []))
 const totalPages = computed(() => Math.max(1, Math.ceil(activeList.value.length / perPage)))
 const pagedList = computed(() => activeList.value.slice((page.value - 1) * perPage, page.value * perPage))
-watch([tab, companyId, teamKey, salesId, data], () => { page.value = 1 })
+watch([tab, companyId, teamKey, salesId, data, issueType, issueTask], () => { page.value = 1 })
 
 function openSales(r) {
   salesId.value = String(r.sales_id)
@@ -156,6 +173,16 @@ const targetClass = s => ({ achieved: 'good', on_track: 'info', below_target: 'b
 const fmtDate = iso => (iso ? new Date(iso).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : '-')
 const fmtDateTime = iso => (iso ? new Date(iso).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '-')
 const fmtTime = iso => (iso ? new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '-')
+const fmtRp = v => 'Rp ' + Math.round(v || 0).toLocaleString('id-ID')
+const fmtRpShort = v => {
+  const n = Math.round(v || 0)
+  if (n >= 1e9) return 'Rp ' + (n / 1e9).toFixed(1).replace('.', ',') + ' M'
+  if (n >= 1e6) return 'Rp ' + (n / 1e6).toFixed(1).replace('.', ',') + ' jt'
+  return fmtRp(n)
+}
+const taskMark = st => ({ done: '✓', no_order: '✓', skipped: '✗', pending: '–' }[st] || '–')
+const taskCls = st => ({ done: 'good', no_order: 'muted', skipped: 'bad', pending: 'muted' }[st] || 'muted')
+const taskOf = (v, key) => (v.tasks || []).find(t => t.key === key) || {}
 const fmtDist = m => (m === null || m === undefined ? '-' : m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} km` : `${m} m`)
 
 // ── EXPORT CSV (bisa dibuka di Excel) ──
@@ -182,6 +209,17 @@ function exportCsv() {
     add([r.company_name, r.name, r.team_label, r.plan_total, r.plan_done, r.overdue, r.cancelled, r.upcoming, r.compliance ?? '', r.visits_done, r.blind,
          r.customers, r.target_total, r.target_done, r.target_percent ?? '', r.target_label, r.flagged, r.avg_duration ?? ''])
   }
+  add([])
+  add(['TUGAS VISIT PER SALES'])
+  add(['Company', 'Sales', 'Visit dinilai', 'Tugas lengkap', 'Tugas lengkap %', 'Population', 'Inventory', 'Order', 'Strike rate %', 'Nilai order', 'Rata-rata / visit', 'No order', 'Tugas di-skip', 'Rak dihitung', 'Total rak'])
+  for (const r of sortedRows.value) {
+    add([r.company_name, r.name, r.task_visits ?? 0, r.tasks_complete ?? 0, r.tasks_complete_pct ?? '', r.population_done ?? 0, r.inventory_done ?? 0,
+         r.orders ?? 0, r.strike_rate ?? '', Math.round(r.order_value || 0), r.avg_order_value ?? '', r.no_order ?? 0, r.task_skips ?? 0, r.racks_counted ?? 0, r.racks_total ?? 0])
+  }
+  add([])
+  add(['SKIP & NO ORDER'])
+  add(['Company', 'Tanggal', 'Sales', 'Customer', 'Tugas', 'Jenis', 'Alasan'])
+  for (const v of issues.value) add([v.company_name, v.date, v.sales, v.customer, v.task_name, v.type_label, v.note ?? ''])
   add([])
   add(['RINCIAN TARGET VISIT PER CUSTOMER'])
   add(['Company', 'Sales', 'Customer', 'Status', 'Area', 'Target', 'Visit', 'Sisa', 'Progress %', 'Visit terakhir'])
@@ -281,6 +319,21 @@ function exportCsv() {
           <div class="kpi-value warn">{{ summary.flagged }}</div>
           <div class="kpi-sub">di luar {{ data.settings.radius_m }} m / &lt; {{ data.settings.short_minutes }} menit (jarak ≥ {{ data.settings.trusted_radius_m ?? 15 }} m)</div>
         </div>
+        <div class="kpi clickable" @click="tab = 'tasks'">
+          <div class="kpi-label"><font-awesome-icon icon="circle-check" /> Kepatuhan Tugas</div>
+          <div class="kpi-value" :class="pctClass(summary.tasks_complete_pct)">{{ summary.tasks_complete_pct ?? '-' }}<small v-if="summary.tasks_complete_pct !== null">%</small></div>
+          <div class="kpi-sub">{{ summary.tasks_complete }} dari {{ summary.task_visits }} visit lengkap · {{ summary.task_skips }} tugas di-skip</div>
+        </div>
+        <div class="kpi clickable" @click="tab = 'tasks'">
+          <div class="kpi-label"><font-awesome-icon icon="chart-line" /> Strike Rate</div>
+          <div class="kpi-value" :class="pctClass(summary.strike_rate)">{{ summary.strike_rate ?? '-' }}<small v-if="summary.strike_rate !== null">%</small></div>
+          <div class="kpi-sub">{{ summary.orders }} visit dengan order · {{ fmtRpShort(summary.order_value) }}<template v-if="summary.avg_order_value !== null"> · {{ fmtRpShort(summary.avg_order_value) }}/visit</template></div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label"><font-awesome-icon icon="calendar-check" /> Rak Terhitung</div>
+          <div class="kpi-value" :class="pctClass(summary.racks_total ? Math.round(summary.racks_counted / summary.racks_total * 100) : null)">{{ summary.racks_counted }}<small> / {{ summary.racks_total }}</small></div>
+          <div class="kpi-sub">rak di toko yang dikunjungi</div>
+        </div>
         <div class="kpi">
           <div class="kpi-label"><font-awesome-icon icon="circle-check" /> Visit Selesai</div>
           <div class="kpi-value">{{ summary.visits_done }}</div>
@@ -294,6 +347,10 @@ function exportCsv() {
           <div class="tabs">
             <button v-if="multiCompany" :class="{ active: tab === 'company' }" @click="tab = 'company'"><font-awesome-icon icon="building" /> Per Company</button>
             <button :class="{ active: tab === 'sales' }" @click="tab = 'sales'"><font-awesome-icon icon="users" /> Per Sales</button>
+            <button :class="{ active: tab === 'tasks' }" @click="tab = 'tasks'"><font-awesome-icon icon="circle-check" /> Tugas Visit</button>
+            <button :class="{ active: tab === 'issues' }" @click="tab = 'issues'">
+              <font-awesome-icon icon="ban" /> Skip &amp; No Order <span class="badge-n">{{ issues.length }}</span>
+            </button>
             <button :class="{ active: tab === 'flagged' }" @click="tab = 'flagged'">
               <font-awesome-icon icon="location-dot" /> Visit Bermasalah <span class="badge-n">{{ flagged.length }}</span>
             </button>
@@ -301,7 +358,24 @@ function exportCsv() {
               <font-awesome-icon icon="ban" /> Terlewat &amp; Batal <span class="badge-n">{{ missed.length }}</span>
             </button>
           </div>
-          <select v-if="tab === 'sales'" v-model="sortBy" class="form-select-sm">
+          <div v-if="tab === 'issues'" class="controls-left">
+            <select v-model="issueType" class="form-select-sm">
+              <option value="">Semua jenis</option>
+              <option value="skipped">Di-skip</option>
+              <option value="no_order">No order</option>
+            </select>
+            <select v-model="issueTask" class="form-select-sm">
+              <option value="">Semua tugas</option>
+              <option value="population">Population</option>
+              <option value="inventory">Inventory</option>
+              <option value="skp">SKP</option>
+              <option value="order">Order</option>
+            </select>
+          </div>
+          <select v-if="tab === 'sales' || tab === 'tasks'" v-model="sortBy" class="form-select-sm">
+            <option v-if="tab === 'tasks'" value="tasks">Urut: tugas lengkap terendah</option>
+            <option v-if="tab === 'tasks'" value="strike">Urut: strike rate terendah</option>
+            <option v-if="tab === 'tasks'" value="value">Urut: nilai order terbesar</option>
             <option value="compliance">Urut: kepatuhan terendah</option>
             <option value="target">Urut: target terendah</option>
             <option value="overdue">Urut: terlewat terbanyak</option>
@@ -460,6 +534,117 @@ function exportCsv() {
           </table>
         </div>
 
+        <!-- TUGAS VISIT (per sales) -->
+        <div v-else-if="tab === 'tasks'" class="table-wrap">
+          <div class="td-muted small tasks-note">Dinilai dari visit selesai yang check-in sejak {{ fmtDate(data.tasks_since) }}. Tugas lengkap = Population, Inventory, Order selesai tanpa skip (SKP belum dihitung).</div>
+          <div v-if="!sortedRows.some(r => r.task_visits)" class="td-center">Belum ada visit dengan Tugas di bulan ini.</div>
+          <table v-else class="rpt-table">
+            <thead>
+              <tr>
+                <th>Sales</th>
+                <th class="num">Visit</th>
+                <th class="bar-col">Tugas lengkap</th>
+                <th class="num">Population</th>
+                <th class="num">Inventory</th>
+                <th class="bar-col">Order / Strike</th>
+                <th class="num">Nilai order</th>
+                <th class="num">No order</th>
+                <th class="num">Skip</th>
+                <th class="num">Rak</th>
+              </tr>
+            </thead>
+            <tbody v-for="g in salesByCompany" :key="'t' + g.key">
+              <tr v-if="multiCompany" class="co-row"><td colspan="10"><font-awesome-icon icon="building" /> {{ g.name }}</td></tr>
+              <template v-for="r in g.rows" :key="'t' + rowKey(r)">
+              <tr class="clickable" :class="{ 'row-open': expanded.has('t' + rowKey(r)) }" @click="toggleRow({ ...r, sales_id: 't' + r.sales_id })">
+                <td>
+                  <div class="s-name">
+                    <font-awesome-icon :icon="expanded.has('t' + rowKey(r)) ? 'chevron-down' : 'chevron-right'" class="caret" />
+                    {{ r.name }}
+                  </div>
+                  <div class="td-muted small">{{ r.team_label }}</div>
+                </td>
+                <td class="num">{{ r.task_visits ?? 0 }}</td>
+                <td class="bar-col">
+                  <template v-if="r.task_visits">
+                    <div class="bar"><div class="fill" :class="pctClass(r.tasks_complete_pct)" :style="{ width: (r.tasks_complete_pct ?? 0) + '%' }"></div></div>
+                    <span class="bar-text">{{ r.tasks_complete }}/{{ r.task_visits }} · {{ r.tasks_complete_pct }}%</span>
+                  </template>
+                  <span v-else class="td-muted small">-</span>
+                </td>
+                <td class="num">{{ r.population_done ?? 0 }}</td>
+                <td class="num">{{ r.inventory_done ?? 0 }}</td>
+                <td class="bar-col">
+                  <template v-if="r.task_visits">
+                    <div class="bar"><div class="fill" :class="pctClass(r.strike_rate)" :style="{ width: (r.strike_rate ?? 0) + '%' }"></div></div>
+                    <span class="bar-text">{{ r.orders }}/{{ r.task_visits }} · {{ r.strike_rate }}%</span>
+                  </template>
+                  <span v-else class="td-muted small">-</span>
+                </td>
+                <td class="num">{{ r.order_value ? fmtRpShort(r.order_value) : '-' }}</td>
+                <td class="num">{{ r.no_order ?? 0 }}</td>
+                <td class="num" :class="{ 'warn-t': r.task_skips }">{{ r.task_skips ?? 0 }}</td>
+                <td class="num">{{ r.racks_counted ?? 0 }}/{{ r.racks_total ?? 0 }}</td>
+              </tr>
+              <tr v-if="expanded.has('t' + rowKey(r))" class="detail-row">
+                <td colspan="10">
+                  <div class="detail-box">
+                    <div v-if="!r.task_visit_list?.length" class="td-muted small">Belum ada visit dengan Tugas.</div>
+                    <table v-else class="sub-table">
+                      <thead>
+                        <tr><th>Tanggal</th><th>Customer</th><th class="num">Durasi</th><th class="tk">Pop</th><th class="tk">Inv</th><th class="tk">SKP</th><th class="tk">Order</th><th>Order / catatan</th><th class="num">Nilai</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="v in r.task_visit_list" :key="v.id">
+                          <td>{{ fmtDate(v.date) }} <span class="td-muted">{{ fmtTime(v.check_in_at) }}</span></td>
+                          <td>{{ v.customer }} <span v-if="!v.complete" class="chip warn">Belum lengkap</span></td>
+                          <td class="num">{{ v.duration !== null ? v.duration + ' mnt' : '-' }}</td>
+                          <td v-for="k in ['population', 'inventory', 'skp', 'order']" :key="k" class="tk">
+                            <span class="tk-mark" :class="taskCls(taskOf(v, k).status)" :title="taskOf(v, k).note || taskOf(v, k).status">{{ taskMark(taskOf(v, k).status) }}</span>
+                          </td>
+                          <td>
+                            <template v-if="v.order">{{ v.order.name }}</template>
+                            <template v-else-if="v.no_order">No order · {{ taskOf(v, 'order').note }}</template>
+                            <span v-else class="td-muted">-</span>
+                            <div v-for="t in v.tasks.filter(t => t.status === 'skipped' && t.key !== 'skp')" :key="t.key" class="td-muted small">{{ t.name }} di-skip: {{ t.note }}</div>
+                          </td>
+                          <td class="num">{{ v.order_value ? fmtRp(v.order_value) : '-' }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </td>
+              </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- SKIP & NO ORDER -->
+        <div v-else-if="tab === 'issues'" class="table-wrap">
+          <div v-if="reasons.length" class="reasons">
+            <div class="detail-title">Alasan paling sering</div>
+            <span v-for="x in reasons" :key="x.task + x.reason" class="chip" :class="x.type === 'no_order' ? 'muted' : 'warn'">{{ x.task }}: {{ x.reason }} · {{ x.count }}×</span>
+          </div>
+          <div v-if="!issues.length" class="td-center"><font-awesome-icon icon="circle-check" size="2x" class="good-t" /><div class="mt-2">Tidak ada tugas di-skip / visit tanpa order.</div></div>
+          <table v-else class="rpt-table">
+            <thead>
+              <tr><th v-if="multiCompany">Company</th><th>Tanggal</th><th>Sales</th><th>Customer</th><th>Tugas</th><th>Jenis</th><th>Alasan</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="v in pagedList" :key="v.visit_id + v.task">
+                <td v-if="multiCompany">{{ v.company_name }}</td>
+                <td>{{ fmtDate(v.date) }}</td>
+                <td>{{ v.sales }}</td>
+                <td>{{ v.customer }}</td>
+                <td>{{ v.task_name }}</td>
+                <td><span class="chip" :class="v.type === 'no_order' ? 'muted' : 'warn'">{{ v.type_label }}</span></td>
+                <td>{{ v.note || '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
         <!-- VISIT BERMASALAH -->
         <div v-else-if="tab === 'flagged'" class="table-wrap">
           <div v-if="!flagged.length" class="td-center"><font-awesome-icon icon="circle-check" size="2x" class="good-t" /><div class="mt-2">Tidak ada visit bermasalah di bulan ini.</div></div>
@@ -504,7 +689,7 @@ function exportCsv() {
         </div>
 
         <!-- PAGINATION (list) -->
-        <div v-if="tab !== 'sales' && activeList.length > perPage" class="pager">
+        <div v-if="['flagged', 'missed', 'issues'].includes(tab) && activeList.length > perPage" class="pager">
           <span class="td-muted">{{ (page - 1) * perPage + 1 }}–{{ Math.min(page * perPage, activeList.length) }} dari {{ activeList.length }}</span>
           <div class="pager-right">
             <button class="pg-btn" :disabled="page === 1" @click="page--"><font-awesome-icon icon="chevron-left" /></button>
@@ -519,6 +704,14 @@ function exportCsv() {
 
 <style scoped>
 .visit-report { --text-muted: #64748b; }
+.tasks-note { padding: 0 4px 10px; }
+.reasons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 0 4px 12px; }
+.reasons .detail-title { width: 100%; margin: 0 0 2px; }
+.tk { text-align: center; width: 46px; }
+.tk-mark { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; font-size: 0.75rem; font-weight: 800; }
+.tk-mark.good { background: rgba(34,197,94,0.15); color: #16a34a; }
+.tk-mark.bad { background: rgba(239,68,68,0.15); color: #dc2626; }
+.tk-mark.muted { background: rgba(100,116,139,0.12); color: #64748b; }
 .breadcrumb-card, .controls-card, .list-card, .kpi { background: var(--bg-card); border-radius: 10px; box-shadow: 0 1px 3px var(--shadow-color); }
 .breadcrumb-card { padding: 16px 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .breadcrumb-left { display: flex; flex-direction: column; gap: 6px; }
