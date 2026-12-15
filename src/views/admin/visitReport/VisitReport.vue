@@ -233,8 +233,8 @@ function exportCsv() {
   }
   add([])
   add(['VISIT BERMASALAH'])
-  add(['Company', 'Tanggal', 'Sales', 'Customer', 'Check-in', 'Check-out', 'Jarak check-in (m)', 'Jarak check-out (m)', 'Durasi (menit)', 'Catatan'])
-  for (const v of flagged.value) add([v.company_name, v.date, v.sales, v.customer, fmtTime(v.check_in_at), fmtTime(v.check_out_at), v.distance_m ?? '', v.checkout_distance_m ?? '', v.duration ?? '', v.flags.join(', ')])
+  add(['Company', 'Tanggal', 'Sales', 'Customer', 'Check-in', 'Check-out', 'Jarak check-in (m)', 'Jarak check-out (m)', 'Durasi (menit)', 'Alasan check-in', 'Catatan alasan', 'Catatan'])
+  for (const v of flagged.value) add([v.company_name, v.date, v.sales, v.customer, fmtTime(v.check_in_at), fmtTime(v.check_out_at), v.distance_m ?? '', v.checkout_distance_m ?? '', v.duration ?? '', v.out_of_range_reason ?? '', v.out_of_range_note ?? '', v.flags.join(', ')])
   add([])
   add(['TERLEWAT & DIBATALKAN'])
   add(['Company', 'Jadwal', 'Sales', 'Customer', 'Status', 'Alasan batal', 'Dijadwal ulang'])
@@ -656,7 +656,7 @@ function exportCsv() {
           <div v-if="!flagged.length" class="td-center"><font-awesome-icon icon="circle-check" size="2x" class="good-t" /><div class="mt-2">Tidak ada visit bermasalah di bulan ini.</div></div>
           <table v-else class="rpt-table">
             <thead>
-              <tr><th v-if="multiCompany">Company</th><th>Tanggal</th><th>Sales</th><th>Customer</th><th>Check-in / out</th><th class="num">Jarak in / out</th><th class="num">Durasi</th><th>Catatan</th></tr>
+              <tr><th v-if="multiCompany">Company</th><th>Tanggal</th><th>Sales</th><th>Customer</th><th>Check-in / out</th><th class="num">Jarak in / out</th><th class="num">Durasi</th><th>Alasan</th><th>Catatan</th></tr>
             </thead>
             <tbody>
               <tr v-for="v in pagedList" :key="v.id">
@@ -671,6 +671,13 @@ function exportCsv() {
                   <span :class="{ 'warn-t': v.checkout_far }">{{ fmtDist(v.checkout_distance_m) }}</span>
                 </td>
                 <td class="num" :class="{ 'warn-t': v.duration !== null && v.duration < data.settings.short_minutes && (v.distance_m === null || v.distance_m >= (data.settings.trusted_radius_m ?? 15)) }">{{ v.duration !== null ? v.duration + ' mnt' : '-' }}</td>
+                <!-- Alasan check-in di luar radius / GPS lemah (diisi sales); catatan di tooltip -->
+                <td>
+                  <span v-if="v.out_of_range_reason" class="chip info" :title="v.out_of_range_note || v.out_of_range_reason">
+                    {{ v.out_of_range_reason }}<font-awesome-icon v-if="v.out_of_range_note" icon="circle-info" style="margin-left: 4px" />
+                  </span>
+                  <span v-else class="td-muted">–</span>
+                </td>
                 <td><span v-for="f in v.flags" :key="f" class="chip" :class="f.startsWith('Check-out') ? 'muted' : 'warn'">{{ f }}</span></td>
               </tr>
             </tbody>
