@@ -6,7 +6,15 @@ export const approvalCenterServices = {
   // Customer baru
   customerList(status = 'pending')      { return api.get('/mobile/customer-approvals', { params: { status } }) },
   customerDetail(id)                    { return api.get(`/mobile/customer-approvals/${id}`) },
-  customerApprove(id, aliasName = null) { return api.post(`/mobile/customer-approvals/${id}/approve`, aliasName ? { alias_name: aliasName } : {}) },
+  // opts: { aliasName, paymentTermId, pricelistId } -- TOP & pricelist kosong = default server (permintaan sales / sesuai category)
+  customerApprove(id, opts = {}) {
+    const o = typeof opts === 'string' ? { aliasName: opts } : (opts || {})
+    const body = {}
+    if (o.aliasName) body.alias_name = o.aliasName
+    if (o.paymentTermId) body.payment_term_id = o.paymentTermId
+    if (o.pricelistId) body.pricelist_id = o.pricelistId
+    return api.post(`/mobile/customer-approvals/${id}/approve`, body)
+  },
   customerReject(id, reason)            { return api.post(`/mobile/customer-approvals/${id}/reject`, { reason }) },
 
   // Pin lokasi

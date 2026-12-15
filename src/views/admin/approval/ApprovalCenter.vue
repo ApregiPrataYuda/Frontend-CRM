@@ -55,9 +55,14 @@ const canReject = computed(() => store.tab === 'expense' ? !!store.detail?.permi
 const aliasName = ref('')
 const approvedLimit = ref(null)
 const showApprove = ref(false)
+// Customer baru: TOP (default = permintaan sales) & pricelist (default = sesuai category)
+const termId = ref(null)
+const pricelistId = ref(null)
 
 function openApprove() {
   aliasName.value = store.detail?.customer?.alias_name || ''
+  termId.value = store.detail?.decision?.payment_term_id ?? null
+  pricelistId.value = store.detail?.decision?.pricelist_id ?? null
   approvedLimit.value = store.detail?.summary?.requested_limit ?? null
   if (store.tab === 'customer' || store.tab === 'credit_limit') showApprove.value = true
   else doApprove()
@@ -70,6 +75,8 @@ async function doApprove() {
   const r = await store.approve(store.selectedId, {
     aliasName: aliasName.value?.trim() || null,
     approvedLimit: store.tab === 'credit_limit' ? Number(approvedLimit.value) : null,
+    paymentTermId: store.tab === 'customer' ? (termId.value || null) : null,
+    pricelistId: store.tab === 'customer' ? (pricelistId.value || null) : null,
   })
   showApprove.value = false
   r.ok ? toast.success(r.message) : toast.error(r.message)
@@ -282,6 +289,14 @@ function onImgError(e) { e.target.classList.add('img-broken') }
                 <dt>Termin diminta</dt><dd>{{ store.detail.confirmation?.payment_term || '-' }}</dd>
                 <dt>Waktu</dt><dd>{{ store.formatDateTime(store.detail.confirmation?.confirmed_at) }}</dd>
               </dl>
+              <!-- Keputusan manager (setelah approve): TOP & pricelist yang dipasang ke Odoo -->
+              <template v-if="store.detail.decision && !store.detail.decision.editable">
+                <div class="sec-title">Keputusan approval</div>
+                <dl class="kv">
+                  <dt>TOP</dt><dd>{{ store.detail.decision.payment_term?.name || '-' }}</dd>
+                  <dt>Pricelist</dt><dd>{{ store.detail.decision.pricelist?.name || '-' }}</dd>
+                </dl>
+              </template>
               <div class="sec-title">Foto & dokumen</div>
               <div class="photo-grid">
                 <figure v-for="p in store.detail.photos" :key="p.kind" class="photo" @click="preview = p">
@@ -419,6 +434,19 @@ function onImgError(e) { e.target.classList.add('img-broken') }
       <template v-else>
         <label class="form-label">Alias / nama panggilan toko (opsional)</label>
         <input v-model="aliasName" type="text" maxlength="128" class="form-input" />
+        <template v-if="store.detail?.decision?.editable">
+          <label class="form-label" style="margin-top: 12px">Termin pembayaran (TOP)</label>
+          <select v-model="termId" class="form-input">
+            <option :value="null">— Tidak diubah (COD) —</option>
+            <option v-for="t in store.detail.decision.payment_terms" :key="t.id" :value="t.id">{{ t.name }}</option>
+          </select>
+          <div class="tiny-note">Diminta sales: {{ store.detail.decision.requested_payment_term || '-' }}</div>
+          <label class="form-label" style="margin-top: 12px">Pricelist</label>
+          <select v-model="pricelistId" class="form-input">
+            <option v-for="p in store.detail.decision.pricelists" :key="p.id" :value="p.id">{{ p.name }} ({{ p.categories.join(', ') }})</option>
+          </select>
+          <div class="tiny-note">Default sesuai category customer: {{ store.detail.customer?.category || '-' }}</div>
+        </template>
       </template>
       <template #footer>
         <button class="btn-toolbar btn-outline-purple" @click="showApprove = false">Batal</button>
