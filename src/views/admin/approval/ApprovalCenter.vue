@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useToast } from 'vue-toastification'
 import AppModal from '@/components/AppModal.vue'
 import { useApprovalCenterStore, TABS } from '@/stores/approvalCenterStore'
@@ -58,11 +58,14 @@ const showApprove = ref(false)
 // Customer baru: TOP (default = permintaan sales) & pricelist (default = sesuai category)
 const termId = ref(null)
 const pricelistId = ref(null)
+// Isi pilihan TOP & pricelist setiap detail customer baru dibuka (tampil langsung di detail + jendela Approve).
+watch(() => store.detail, d => {
+  termId.value = d?.decision?.payment_term_id ?? null
+  pricelistId.value = d?.decision?.pricelist_id ?? null
+})
 
 function openApprove() {
   aliasName.value = store.detail?.customer?.alias_name || ''
-  termId.value = store.detail?.decision?.payment_term_id ?? null
-  pricelistId.value = store.detail?.decision?.pricelist_id ?? null
   approvedLimit.value = store.detail?.summary?.requested_limit ?? null
   if (store.tab === 'customer' || store.tab === 'credit_limit') showApprove.value = true
   else doApprove()
@@ -289,6 +292,27 @@ function onImgError(e) { e.target.classList.add('img-broken') }
                 <dt>Termin diminta</dt><dd>{{ store.detail.confirmation?.payment_term || '-' }}</dd>
                 <dt>Waktu</dt><dd>{{ store.formatDateTime(store.detail.confirmation?.confirmed_at) }}</dd>
               </dl>
+              <!-- Pilihan manager sebelum approve (juga ada di jendela Approve; nilainya sama) -->
+              <template v-if="store.detail.decision?.editable">
+                <div class="sec-title">TOP & pricelist yang akan dipasang</div>
+                <dl class="kv">
+                  <dt>Termin (TOP)</dt>
+                  <dd>
+                    <select v-model="termId" class="form-select-sm" style="min-width: 240px">
+                      <option :value="null">— Tidak diubah (COD) —</option>
+                      <option v-for="t in store.detail.decision.payment_terms" :key="t.id" :value="t.id">{{ t.name }}</option>
+                    </select>
+                    <div class="tiny-note">Diminta sales: {{ store.detail.decision.requested_payment_term || '-' }}</div>
+                  </dd>
+                  <dt>Pricelist</dt>
+                  <dd>
+                    <select v-model="pricelistId" class="form-select-sm" style="min-width: 240px">
+                      <option v-for="p in store.detail.decision.pricelists" :key="p.id" :value="p.id">{{ p.name }} ({{ p.categories.join(', ') }})</option>
+                    </select>
+                    <div class="tiny-note">Default sesuai category customer: {{ store.detail.customer?.category || '-' }}</div>
+                  </dd>
+                </dl>
+              </template>
               <!-- Keputusan manager (setelah approve): TOP & pricelist yang dipasang ke Odoo -->
               <template v-if="store.detail.decision && !store.detail.decision.editable">
                 <div class="sec-title">Keputusan approval</div>
