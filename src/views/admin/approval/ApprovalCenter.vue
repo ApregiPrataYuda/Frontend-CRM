@@ -57,11 +57,15 @@ const approvedLimit = ref(null)
 const showApprove = ref(false)
 // Customer baru: TOP (default = permintaan sales) & pricelist (default = sesuai category)
 const termId = ref(null)
-const pricelistId = ref(null)
-// Isi pilihan TOP & pricelist setiap detail customer baru dibuka (tampil langsung di detail + jendela Approve).
+const categoryId = ref(null)
+// Pricelist selalu mengikuti category (supaya senada): dari decision.categories[].pricelist_id
+const selectedCategory = computed(() => (store.detail?.decision?.categories || []).find(c => c.id === categoryId.value) || null)
+const pricelistId = computed(() => selectedCategory.value?.pricelist_id ?? null)
+const needCategory = computed(() => store.tab === 'customer' && !!store.detail?.decision?.editable && !categoryId.value)
+// Isi pilihan TOP & category setiap detail customer baru dibuka (tampil langsung di detail + jendela Approve).
 watch(() => store.detail, d => {
   termId.value = d?.decision?.payment_term_id ?? null
-  pricelistId.value = d?.decision?.pricelist_id ?? null
+  categoryId.value = d?.decision?.category_id ?? null
 })
 
 function openApprove() {
@@ -72,6 +76,9 @@ function openApprove() {
 }
 
 async function doApprove() {
+  if (needCategory.value) {
+    return toast.error('Pilih category customer dulu')
+  }
   if (store.tab === 'credit_limit' && (!approvedLimit.value || Number(approvedLimit.value) <= 0)) {
     return toast.error('Isi limit yang disetujui')
   }
@@ -79,6 +86,7 @@ async function doApprove() {
     aliasName: aliasName.value?.trim() || null,
     approvedLimit: store.tab === 'credit_limit' ? Number(approvedLimit.value) : null,
     paymentTermId: store.tab === 'customer' ? (termId.value || null) : null,
+    categoryId: store.tab === 'customer' ? (categoryId.value || null) : null,
     pricelistId: store.tab === 'customer' ? (pricelistId.value || null) : null,
   })
   showApprove.value = false
@@ -294,8 +302,21 @@ function onImgError(e) { e.target.classList.add('img-broken') }
               </dl>
               <!-- Pilihan manager sebelum approve (juga ada di jendela Approve; nilainya sama) -->
               <template v-if="store.detail.decision?.editable">
-                <div class="sec-title">TOP & pricelist yang akan dipasang</div>
+                <div class="sec-title">Category, TOP & pricelist yang akan dipasang</div>
                 <dl class="kv">
+                  <dt>Category <span style="color:#dc2626">*</span></dt>
+                  <dd>
+                    <select v-model="categoryId" class="form-select-sm" style="min-width: 240px">
+                      <option :value="null" disabled>— Pilih category —</option>
+                      <option v-for="c in store.detail.decision.categories" :key="c.id" :value="c.id">{{ c.name }}</option>
+                    </select>
+                    <div class="tiny-note">Isian sales: {{ store.detail.decision.requested_category || '-' }}</div>
+                  </dd>
+                  <dt>Pricelist</dt>
+                  <dd>
+                    <strong>{{ selectedCategory?.pricelist_name || '— pilih category dulu —' }}</strong>
+                    <div class="tiny-note">Otomatis mengikuti category.</div>
+                  </dd>
                   <dt>Termin (TOP)</dt>
                   <dd>
                     <select v-model="termId" class="form-select-sm" style="min-width: 240px">
@@ -304,19 +325,13 @@ function onImgError(e) { e.target.classList.add('img-broken') }
                     </select>
                     <div class="tiny-note">Diminta sales: {{ store.detail.decision.requested_payment_term || '-' }}</div>
                   </dd>
-                  <dt>Pricelist</dt>
-                  <dd>
-                    <select v-model="pricelistId" class="form-select-sm" style="min-width: 240px">
-                      <option v-for="p in store.detail.decision.pricelists" :key="p.id" :value="p.id">{{ p.name }} ({{ p.categories.join(', ') }})</option>
-                    </select>
-                    <div class="tiny-note">Default sesuai category customer: {{ store.detail.customer?.category || '-' }}</div>
-                  </dd>
                 </dl>
               </template>
               <!-- Keputusan manager (setelah approve): TOP & pricelist yang dipasang ke Odoo -->
               <template v-if="store.detail.decision && !store.detail.decision.editable">
                 <div class="sec-title">Keputusan approval</div>
                 <dl class="kv">
+                  <dt>Category</dt><dd>{{ store.detail.decision.category || '-' }}</dd>
                   <dt>TOP</dt><dd>{{ store.detail.decision.payment_term?.name || '-' }}</dd>
                   <dt>Pricelist</dt><dd>{{ store.detail.decision.pricelist?.name || '-' }}</dd>
                 </dl>
@@ -459,22 +474,23 @@ function onImgError(e) { e.target.classList.add('img-broken') }
         <label class="form-label">Alias / nama panggilan toko (opsional)</label>
         <input v-model="aliasName" type="text" maxlength="128" class="form-input" />
         <template v-if="store.detail?.decision?.editable">
+          <label class="form-label" style="margin-top: 12px">Category <span style="color:#dc2626">*</span></label>
+          <select v-model="categoryId" class="form-input">
+            <option :value="null" disabled>— Pilih category —</option>
+            <option v-for="c in store.detail.decision.categories" :key="c.id" :value="c.id">{{ c.name }}</option>
+          </select>
+          <div class="tiny-note">Pricelist: <strong>{{ selectedCategory?.pricelist_name || '-' }}</strong> (mengikuti category)</div>
           <label class="form-label" style="margin-top: 12px">Termin pembayaran (TOP)</label>
           <select v-model="termId" class="form-input">
             <option :value="null">— Tidak diubah (COD) —</option>
             <option v-for="t in store.detail.decision.payment_terms" :key="t.id" :value="t.id">{{ t.name }}</option>
           </select>
           <div class="tiny-note">Diminta sales: {{ store.detail.decision.requested_payment_term || '-' }}</div>
-          <label class="form-label" style="margin-top: 12px">Pricelist</label>
-          <select v-model="pricelistId" class="form-input">
-            <option v-for="p in store.detail.decision.pricelists" :key="p.id" :value="p.id">{{ p.name }} ({{ p.categories.join(', ') }})</option>
-          </select>
-          <div class="tiny-note">Default sesuai category customer: {{ store.detail.customer?.category || '-' }}</div>
         </template>
       </template>
       <template #footer>
         <button class="btn-toolbar btn-outline-purple" @click="showApprove = false">Batal</button>
-        <button class="btn-toolbar btn-success" :disabled="store.acting" @click="doApprove"><font-awesome-icon icon="check" /> Approve</button>
+        <button class="btn-toolbar btn-success" :disabled="store.acting || needCategory" @click="doApprove"><font-awesome-icon icon="check" /> Approve</button>
       </template>
     </AppModal>
 

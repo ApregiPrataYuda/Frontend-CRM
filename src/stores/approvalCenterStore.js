@@ -103,12 +103,12 @@ export const useApprovalCenterStore = defineStore('approvalCenter', {
 
     clearDetail() { this.selectedId = null; this.detail = null },
 
-    // opts: { aliasName, approvedLimit, paymentTermId, pricelistId }
+    // opts: { aliasName, approvedLimit, paymentTermId, categoryId, pricelistId }
     async approve(id, opts = {}) {
       this.acting = true
       try {
         let res
-        if (this.tab === 'customer')      res = await svc.customerApprove(id, { aliasName: opts.aliasName, paymentTermId: opts.paymentTermId, pricelistId: opts.pricelistId })
+        if (this.tab === 'customer')      res = await svc.customerApprove(id, { aliasName: opts.aliasName, paymentTermId: opts.paymentTermId, categoryId: opts.categoryId, pricelistId: opts.pricelistId })
         else if (this.tab === 'location') res = await svc.locationApprove(id)
         else if (this.tab === 'expense')  res = await svc.expenseApprove(Array.isArray(id) ? id : [id])
         else                              res = await svc.salesApprove(id, opts.approvedLimit)
