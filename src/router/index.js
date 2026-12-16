@@ -421,6 +421,16 @@ const routes = [
         }
       },
 
+      {
+        path: 'population-report',
+        name: 'Population Report',
+        component: () =>
+          import('@/views/admin/populationReport/PopulationReport.vue'),
+        meta: {
+          role: [3], title: 'Population Report'
+        }
+      },
+
 
       {
         path: 'target-visit-web',
