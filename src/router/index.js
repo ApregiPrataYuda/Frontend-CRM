@@ -453,6 +453,16 @@ const routes = [
         }
       },
 
+      {
+        path: 'inventory-report',
+        name: 'Inventory Report',
+        component: () =>
+          import('@/views/admin/inventoryReport/InventoryReport.vue'),
+        meta: {
+          role: [3], title: 'Inventory Report'
+        }
+      },
+
 
 
       // ── Notification Center: SENGAJA tidak dikasih `role` meta --
