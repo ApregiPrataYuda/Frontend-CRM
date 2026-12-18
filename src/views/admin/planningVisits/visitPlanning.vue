@@ -4,6 +4,7 @@ import { useToast } from 'vue-toastification'
 import AppModal from '@/components/AppModal.vue'
 import { useVisitPlanningStore } from '@/stores/visitPlanningStore'
 import api from '@/services/api'
+import * as XLSX from 'xlsx'
 
 const toast = useToast()
 const store = useVisitPlanningStore()
@@ -405,6 +406,165 @@ async function doCancel() {
   showCancel.value = false
   r.ok ? toast.success(r.message) : toast.error(r.message)
 }
+// ════════════════════════════════════════════
+// ── UPLOAD VISIT PLAN DARI EXCEL (bulk) ──
+// File dibaca di browser (SheetJS), lalu dikirim ke POST /mobile/visits/import:
+//   1) dry_run = true  -> cek tiap baris (preview)
+//   2) dry_run = false -> simpan baris yang valid (baris error dilewati)
+// Aturan sama dengan Buat Visit Plan satu per satu (customer harus dipegang sales, dll).
+// ════════════════════════════════════════════
+const VISIT_TYPES = ['Meeting', 'Presentation', 'Collection', 'Survey', 'Merchandising', 'Other']
+const IMPORT_HEADERS = ['Sales', 'Kode Customer', 'Nama Customer', 'Tanggal (YYYY-MM-DD)', 'Jam Mulai', 'Jam Selesai', 'Tipe Visit', 'Agenda']
+
+const imp = ref({ open: false, step: 'pick', fileName: '', rows: [], result: null, loading: false, onlyErrors: false })
+const impFile = ref(null)
+
+function openImport() {
+  if (!store.salesId) return toast.error('Pilih sales dulu')
+  imp.value = { open: true, step: 'pick', fileName: '', rows: [], result: null, loading: false, onlyErrors: false }
+}
+function closeImport() {
+  if (imp.value.loading) return
+  imp.value.open = false
+}
+
+// Template: sheet "Visit Plan" (contoh baris) + sheet "Petunjuk" (daftar sales & tipe visit)
+function downloadTemplate() {
+  const name = selectedSales.value?.name || ''
+  const d1 = new Date(Date.now() + 86400000), d2 = new Date(Date.now() + 2 * 86400000)
+  const ws = XLSX.utils.aoa_to_sheet([
+    IMPORT_HEADERS,
+    [name, 'CUST-001', 'Nama customer (boleh dikosongkan bila Kode diisi)', store.ymd(d1), '09:00', '10:00', 'Meeting', 'Cek stok & tawarkan produk baru'],
+    [name, '', 'Toko Contoh', store.ymd(d2), '13:30', '', 'Collection', 'Tagih invoice jatuh tempo'],
+  ])
+  ws['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 34 }, { wch: 20 }, { wch: 10 }, { wch: 11 }, { wch: 14 }, { wch: 40 }]
+  const help = XLSX.utils.aoa_to_sheet([
+    ['PETUNJUK UPLOAD VISIT PLAN'],
+    ['- Satu baris = satu Visit Plan. Hapus 2 baris contoh sebelum upload.'],
+    ['- Sales: nama persis seperti di daftar bawah. Kosong = sales yang sedang dipilih di halaman.'],
+    ['- Customer: isi Kode Customer (disarankan) atau Nama Customer persis. Customer harus sudah di-assign ke sales tsb.'],
+    ['- Tanggal: YYYY-MM-DD atau DD/MM/YYYY, harus tanggal ke depan.'],
+    ['- Jam Mulai: HH:MM (kosong = 09:00). Jam Selesai boleh kosong.'],
+    ['- Tipe Visit: salah satu dari daftar bawah (kosong = Meeting).'],
+    ['- Agenda: deskripsi agenda (New Visit), maks 300 karakter.'],
+    ['- Visit ke customer yang sama di tanggal yang sama tidak bisa dobel.'],
+    [],
+    ['TIPE VISIT'], ...VISIT_TYPES.map(t => [t]),
+    [],
+    ['SALES (bisa dipilih)'], ...store.sales.map(s => [s.name]),
+  ])
+  help['!cols'] = [{ wch: 100 }]
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'Visit Plan')
+  XLSX.utils.book_append_sheet(wb, help, 'Petunjuk')
+  XLSX.writeFile(wb, 'template-upload-visit-plan.xlsx')
+}
+
+// Kolom dikenali dari judulnya (urutan bebas)
+const headerKey = h => {
+  const s = String(h || '').toLowerCase().trim()
+  if (!s) return null
+  if (s.startsWith('sales')) return 'sales'
+  if (s.includes('kode')) return 'customer_code'
+  if (s.includes('customer') || s.includes('toko')) return 'customer'
+  if (s.startsWith('tanggal') || s.startsWith('tgl') || s.startsWith('date')) return 'date'
+  if (s.includes('mulai') || s.startsWith('start')) return 'start'
+  if (s.includes('selesai') || s.startsWith('end')) return 'end'
+  if (s.includes('tipe') || s.includes('type') || s.includes('jenis')) return 'visit_type'
+  if (s.includes('agenda') || s.includes('deskripsi') || s.includes('catatan') || s.includes('keterangan')) return 'description'
+  return null
+}
+const pad2 = n => String(n).padStart(2, '0')
+// Sel Excel: angka (serial tanggal/jam) atau teks
+function cellDate(v) {
+  if (typeof v === 'number') {
+    // serial Excel: jumlah hari sejak 30-12-1899
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86400000)
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
+  }
+  return String(v ?? '').trim()
+}
+function cellTime(v) {
+  if (typeof v === 'number') {
+    const frac = v - Math.floor(v)
+    const mins = Math.round(frac * 24 * 60)
+    return `${pad2(Math.floor(mins / 60) % 24)}:${pad2(mins % 60)}`
+  }
+  return String(v ?? '').trim()
+}
+
+async function onImportFile(e) {
+  const file = e.target.files?.[0]
+  e.target.value = ''
+  if (!file) return
+  try {
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' })
+    const sheetName = wb.SheetNames.find(n => n.toLowerCase().includes('visit')) || wb.SheetNames[0]
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, raw: true, defval: '' })
+    if (!aoa.length) return toast.error('File kosong.')
+    const keys = aoa[0].map(headerKey)
+    if (!keys.includes('date') || (!keys.includes('customer') && !keys.includes('customer_code'))) {
+      return toast.error('Judul kolom tidak dikenali. Pakai template (Download Template).')
+    }
+    const rows = []
+    aoa.slice(1).forEach((line, i) => {
+      if (!line.some(c => String(c ?? '').trim() !== '')) return // baris kosong
+      const r = { row: i + 2 }
+      keys.forEach((k, j) => {
+        if (!k) return
+        const v = line[j]
+        r[k] = k === 'date' ? cellDate(v) : (k === 'start' || k === 'end') ? cellTime(v) : String(v ?? '').trim()
+      })
+      rows.push(r)
+    })
+    if (!rows.length) return toast.error('Tidak ada baris data di file.')
+    if (rows.length > 500) return toast.error(`Maksimal 500 baris per upload (file berisi ${rows.length}). Pecah jadi beberapa file.`)
+    imp.value.fileName = file.name
+    imp.value.rows = rows
+    await runImport(true)
+  } catch (err) {
+    console.error('[VisitPlanning] import', err)
+    toast.error('File tidak bisa dibaca. Pastikan format .xlsx / .xls / .csv.')
+  }
+}
+
+async function runImport(dry) {
+  imp.value.loading = true
+  try {
+    const res = await api.post('/mobile/visits/import', { dry_run: dry, default_sales_id: store.salesId, rows: imp.value.rows })
+    imp.value.result = res.data?.data
+    imp.value.step = dry ? 'preview' : 'done'
+    imp.value.onlyErrors = false
+    if (!dry) {
+      toast.success(res.data?.message || 'Visit Plan tersimpan.')
+      reload()
+    }
+  } catch (e) {
+    toast.error(apiErr(e, 'Gagal memproses file'))
+  } finally {
+    imp.value.loading = false
+  }
+}
+
+const impRows = computed(() => (imp.value.result?.rows ?? []).filter(r => !imp.value.onlyErrors || !r.ok))
+
+// Baris error -> Excel (kolom Keterangan), diperbaiki lalu di-upload ulang
+function downloadErrors() {
+  const src = new Map(imp.value.rows.map(r => [r.row, r]))
+  const bad = (imp.value.result?.rows ?? []).filter(r => !r.ok)
+  if (!bad.length) return
+  const ws = XLSX.utils.aoa_to_sheet([
+    [...IMPORT_HEADERS, 'Keterangan (hapus kolom ini tidak wajib)'],
+    ...bad.map(r => {
+      const o = src.get(r.row) || {}
+      return [o.sales || '', o.customer_code || '', o.customer || '', o.date || '', o.start || '', o.end || '', o.visit_type || '', o.description || '', `Baris ${r.row}: ${r.errors.join('; ')}`]
+    }),
+  ])
+  ws['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 34 }, { wch: 20 }, { wch: 10 }, { wch: 11 }, { wch: 14 }, { wch: 40 }, { wch: 70 }]
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'Visit Plan')
+  XLSX.writeFile(wb, 'visit-plan-error.xlsx')
+}
 </script>
 
 <template>
@@ -419,9 +579,14 @@ async function doCancel() {
           <span class="breadcrumb-item active">Visit Planning</span>
         </div>
       </div>
-      <button class="btn-toolbar btn-purple" :disabled="!store.salesId" @click="openForm">
-        <font-awesome-icon icon="plus" /> Buat Visit Plan
-      </button>
+      <div class="head-actions">
+        <button class="btn-toolbar btn-outline-purple" :disabled="!store.salesId" @click="openImport">
+          <font-awesome-icon icon="file-excel" /> Upload Excel
+        </button>
+        <button class="btn-toolbar btn-purple" :disabled="!store.salesId" @click="openForm">
+          <font-awesome-icon icon="plus" /> Buat Visit Plan
+        </button>
+      </div>
     </div>
 
     <!-- ── FILTER ── -->
@@ -722,6 +887,87 @@ async function doCancel() {
         <button class="btn-toolbar btn-danger" :disabled="store.saving" @click="doCancel"><font-awesome-icon icon="ban" /> Batalkan</button>
       </template>
     </AppModal>
+    <!-- ── MODAL UPLOAD EXCEL ── -->
+    <AppModal :show="imp.open" title="Upload Visit Plan dari Excel" icon="file-excel" size="xl" :persistent="imp.loading" @close="closeImport">
+      <div class="imp-steps">
+        <span :class="{ on: imp.step === 'pick' }">1. Pilih file</span>
+        <font-awesome-icon icon="chevron-right" />
+        <span :class="{ on: imp.step === 'preview' }">2. Cek</span>
+        <font-awesome-icon icon="chevron-right" />
+        <span :class="{ on: imp.step === 'done' }">3. Tersimpan</span>
+      </div>
+
+      <!-- 1. Pilih file -->
+      <div v-if="imp.step === 'pick'" class="imp-pick">
+        <p class="imp-text">
+          Isi file sesuai template: satu baris = satu Visit Plan. Kolom <b>Sales</b> boleh kosong untuk
+          <b>{{ selectedSales?.name }}</b>. Customer harus sudah di-assign ke sales tersebut.
+        </p>
+        <div class="imp-actions">
+          <button class="btn-toolbar btn-outline-purple" @click="downloadTemplate"><font-awesome-icon icon="download" /> Download Template</button>
+          <button class="btn-toolbar btn-purple" :disabled="imp.loading" @click="impFile?.click()">
+            <font-awesome-icon :icon="imp.loading ? 'spinner' : 'upload'" :spin="imp.loading" /> {{ imp.loading ? 'Memeriksa...' : 'Pilih File Excel' }}
+          </button>
+          <input ref="impFile" type="file" accept=".xlsx,.xls,.csv" hidden @change="onImportFile" />
+        </div>
+        <div class="td-muted small">Maksimal 500 baris per file. Format .xlsx, .xls atau .csv.</div>
+      </div>
+
+      <!-- 2 & 3. Hasil cek / simpan -->
+      <div v-else-if="imp.result">
+        <div class="imp-summary">
+          <span class="chip-n">{{ imp.fileName }}</span>
+          <span class="chip-n">{{ imp.result.total }} baris</span>
+          <span v-if="imp.step === 'preview'" class="chip-n ok"><font-awesome-icon icon="circle-check" /> {{ imp.result.valid }} siap disimpan</span>
+          <span v-else class="chip-n ok"><font-awesome-icon icon="circle-check" /> {{ imp.result.saved }} tersimpan</span>
+          <span v-if="imp.result.total - (imp.step === 'preview' ? imp.result.valid : imp.result.saved)" class="chip-n bad">
+            <font-awesome-icon icon="circle-xmark" /> {{ imp.result.total - (imp.step === 'preview' ? imp.result.valid : imp.result.saved) }} error (dilewati)
+          </span>
+          <label class="imp-only"><input v-model="imp.onlyErrors" type="checkbox" /> Hanya baris error</label>
+          <button v-if="imp.result.rows.some(r => !r.ok)" class="btn-link" @click="downloadErrors"><font-awesome-icon icon="download" /> Download baris error</button>
+        </div>
+        <div class="imp-table-wrap">
+          <table class="imp-table">
+            <thead><tr><th>Baris</th><th>Status</th><th>Sales</th><th>Customer</th><th>Jadwal</th><th>Tipe</th><th>Agenda</th><th>Keterangan</th></tr></thead>
+            <tbody>
+              <tr v-for="r in impRows" :key="r.row" :class="{ 'row-err': !r.ok }">
+                <td>{{ r.row }}</td>
+                <td>
+                  <span v-if="!r.ok" class="st bad">Error</span>
+                  <span v-else-if="r.visit_id" class="st ok">Tersimpan</span>
+                  <span v-else class="st ok">OK</span>
+                </td>
+                <td>{{ r.sales || '-' }}</td>
+                <td>{{ r.customer || '-' }}<div v-if="r.customer_code" class="td-muted small">{{ r.customer_code }}</div></td>
+                <td class="nowrap">{{ r.planned_at || '-' }}<template v-if="r.end_at"> – {{ r.end_at }}</template></td>
+                <td>{{ r.visit_type || '-' }}</td>
+                <td class="small">{{ r.description || '-' }}</td>
+                <td class="small">
+                  <div v-for="(m, i) in r.errors" :key="'e' + i" class="err-t">{{ m }}</div>
+                  <div v-for="(m, i) in r.warnings" :key="'w' + i" class="warn-t">{{ m }}</div>
+                </td>
+              </tr>
+              <tr v-if="!impRows.length"><td colspan="8" class="td-muted" style="text-align:center">Tidak ada baris</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <template #footer>
+        <template v-if="imp.step === 'preview'">
+          <button class="btn-toolbar btn-outline-purple" :disabled="imp.loading" @click="imp.step = 'pick'">Pilih file lain</button>
+          <button class="btn-toolbar btn-purple" :disabled="imp.loading || !imp.result?.valid" @click="runImport(false)">
+            <font-awesome-icon :icon="imp.loading ? 'spinner' : 'upload'" :spin="imp.loading" />
+            Simpan {{ imp.result?.valid ?? 0 }} Visit Plan
+          </button>
+        </template>
+        <template v-else-if="imp.step === 'done'">
+          <button class="btn-toolbar btn-outline-purple" @click="imp.step = 'pick'">Upload file lain</button>
+          <button class="btn-toolbar btn-purple" @click="closeImport">Selesai</button>
+        </template>
+        <button v-else class="btn-toolbar btn-outline-purple" :disabled="imp.loading" @click="closeImport">Tutup</button>
+      </template>
+    </AppModal>
   </div>
 </template>
 
@@ -854,4 +1100,29 @@ async function doCancel() {
 .spinner-custom { width: 32px; height: 32px; margin: auto; border: 3px solid var(--border-main); border-top-color: #6366f1; border-radius: 50%; animation: spin 0.7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 900px) { .form-grid, .agenda-row, .visit-row { grid-template-columns: 1fr; } }
+/* ── Upload Excel ── */
+.head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.imp-steps { display: flex; align-items: center; gap: 10px; font-size: 0.78rem; color: var(--text-muted); margin-bottom: 14px; }
+.imp-steps svg { font-size: 0.6rem; opacity: 0.6; }
+.imp-steps .on { color: #6366f1; font-weight: 700; }
+.imp-pick { display: flex; flex-direction: column; gap: 12px; }
+.imp-text { margin: 0; font-size: 0.85rem; color: var(--text-primary); line-height: 1.5; }
+.imp-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.imp-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.chip-n { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 99px; font-size: 0.75rem; font-weight: 700; background: var(--bg-input); color: var(--text-muted); }
+.chip-n.ok { background: rgba(34,197,94,0.12); color: #16a34a; }
+.chip-n.bad { background: rgba(239,68,68,0.12); color: #dc2626; }
+.imp-only { display: inline-flex; align-items: center; gap: 5px; font-size: 0.8rem; color: var(--text-muted); margin-left: auto; cursor: pointer; }
+.imp-table-wrap { max-height: 55vh; overflow: auto; border: 1px solid var(--border-main); border-radius: 8px; }
+.imp-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.imp-table th { position: sticky; top: 0; background: var(--bg-input); text-align: left; padding: 7px 9px; font-size: 0.68rem; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
+.imp-table td { padding: 7px 9px; border-top: 1px solid var(--border-main); vertical-align: top; color: var(--text-primary); }
+.imp-table tr.row-err td { background: rgba(239,68,68,0.04); }
+.imp-table .nowrap { white-space: nowrap; }
+.imp-table .small { font-size: 0.74rem; }
+.st { padding: 1px 8px; border-radius: 99px; font-size: 0.7rem; font-weight: 700; white-space: nowrap; }
+.st.ok { background: rgba(34,197,94,0.12); color: #16a34a; }
+.st.bad { background: rgba(239,68,68,0.12); color: #dc2626; }
+.err-t { color: #dc2626; }
+.warn-t { color: #b45309; }
 </style>
