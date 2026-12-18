@@ -29,6 +29,27 @@ export const productAssignmentServices = {
     return response
   },
 
+  // ── Assign per BRAND ──
+  // Backend: App\Http\Controllers\Api\Mobile\Product\BrandAssignmentController
+  // Daftar brand + jumlah product + sales pemegang (mode 'brand' = penuh, 'partial' = sebagian)
+  async getBrands(params = {}) {
+    const response = await api.get('/product-assignments/brands', { params })
+    return response
+  },
+
+  // payload: { brand_ids: [..], sales_ids: [..] }  (maks 100 + 100)
+  // Assign brand = sales memegang SEMUA product brand itu, termasuk product baru nanti.
+  async assignBrands(payload) {
+    const response = await api.post('/product-assignments/brands/assign', payload)
+    return response
+  },
+
+  // Lepas brand = semua product brand itu dilepas dari sales tsb.
+  async unassignBrands(payload) {
+    const response = await api.post('/product-assignments/brands/unassign', payload)
+    return response
+  },
+
   // ── Sync product dari Odoo (Administrator / Manager / admin / Supervisor) ──
   async syncProducts() {
     const response = await api.post('/products/sync')

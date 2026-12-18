@@ -1,7 +1,8 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useProductAssignmentStore } from '@/stores/ProductAssignmentStore'
+import { productAssignmentServices } from '@/services/productAssignmentService'
 import { usePermissionStore } from '@/stores/PermissionStore'
 import { useRoute } from 'vue-router'
 import { useToast } from 'vue-toastification'
@@ -131,6 +132,13 @@ const emptyText = computed(() => {
 function handleReset() {
   showSalesMenu.value   = false
   showPerPageMenu.value = false
+  if (mode.value === 'brand') {
+    brandSearch.value   = ''
+    brandView.value     = 'mine'
+    brandSelected.value = []
+    fetchBrands()
+    return
+  }
   store.resetFilters()
 }
 
@@ -184,6 +192,156 @@ async function rowUnassign(item) {
 
 // ── HELPERS ────────────────────────────────
 const firstName = (name = '') => name.split(' ')[0] || name
+
+// ════════════════════════════════════════════
+// ── MODE: PER PRODUCT / PER BRAND ──────────
+// Per Brand memakai endpoint /product-assignments/brands (sama dengan app mobile).
+// Assign brand = sales memegang SEMUA product brand itu, termasuk product baru nanti.
+// ════════════════════════════════════════════
+const mode = ref('product') // product | brand
+
+const brands        = ref([])
+const loadingBrands = ref(false)
+const savingBrands  = ref(false)
+const brandSearch   = ref('')
+const brandView     = ref('mine') // mine | unassigned | all
+const brandSelected = ref([])     // brand_id[]
+let brandTimer = null
+
+const errMsg = (e, fallback) => {
+  const r = e?.response?.data
+  const first = r?.errors ? Object.values(r.errors).flat()[0] : null
+  return first || r?.message || fallback
+}
+
+async function fetchBrands() {
+  if (!store.selectedSalesId) return
+  loadingBrands.value = true
+  try {
+    const res = await productAssignmentServices.getBrands({
+      sales_id: store.selectedSalesId,
+      ...(brandSearch.value.trim() ? { search: brandSearch.value.trim() } : {}),
+    })
+    brands.value = res.data?.data?.brands ?? []
+    const ids = new Set(brands.value.map(b => b.id))
+    brandSelected.value = brandSelected.value.filter(id => ids.has(id))
+  } catch (e) {
+    brands.value = []
+    toast.error(errMsg(e, 'Gagal memuat daftar brand'))
+  } finally {
+    loadingBrands.value = false
+  }
+}
+
+function setMode(value) {
+  if (mode.value === value) return
+  mode.value = value
+  brandSelected.value = []
+  if (value === 'brand') fetchBrands()
+  else if (store.selectedSalesId) store.fetchProducts() // data product bisa berubah karena assign brand
+}
+
+// Ganti sales saat mode brand -> muat ulang brand
+watch(() => store.selectedSalesId, () => {
+  brandSelected.value = []
+  if (mode.value === 'brand') fetchBrands()
+})
+
+function searchBrandWithDelay() {
+  clearTimeout(brandTimer)
+  brandTimer = setTimeout(fetchBrands, 400)
+}
+
+const brandViewOptions = computed(() => [
+  { value: 'mine',       label: store.selectedSales ? `Milik ${firstName(store.selectedSales.fullname)}` : 'Milik sales' },
+  { value: 'unassigned', label: 'Belum dipegang' },
+  { value: 'all',        label: 'Semua brand' },
+])
+
+// selected_sales_mode dari backend: 'brand' (penuh) | 'partial' (sebagian product) | null
+const brandRows = computed(() => brands.value.filter(b =>
+  brandView.value === 'all' ? true
+    : brandView.value === 'mine' ? !!b.selected_sales_mode
+      : !b.selected_sales_mode,
+))
+
+const brandEmptyText = computed(() => {
+  if (brandSearch.value.trim())        return `Tidak ada brand yang cocok dengan "${brandSearch.value.trim()}"`
+  if (brandView.value === 'mine')      return `${store.selectedSales?.fullname} belum memegang brand. Buka tab "Belum dipegang" untuk mulai assign.`
+  if (brandView.value === 'unassigned') return 'Semua brand sudah dipegang sales ini'
+  return 'Belum ada brand. Pastikan product sudah sync dari Odoo dan punya brand.'
+})
+
+const brandCounts = computed(() => ({
+  full:    brands.value.filter(b => b.selected_sales_mode === 'brand').length,
+  partial: brands.value.filter(b => b.selected_sales_mode === 'partial').length,
+}))
+
+const isBrandSelected     = id => brandSelected.value.includes(id)
+const allBrandsSelected   = computed(() => brandRows.value.length > 0 && brandRows.value.every(b => isBrandSelected(b.id)))
+const selectedBrandRows   = computed(() => brands.value.filter(b => isBrandSelected(b.id)))
+// Tombol assign hanya untuk brand yang belum PENUH; lepas hanya untuk brand yang dipegang (penuh / sebagian)
+const brandsToAssign      = computed(() => selectedBrandRows.value.filter(b => b.selected_sales_mode !== 'brand'))
+const brandsToUnassign    = computed(() => selectedBrandRows.value.filter(b => !!b.selected_sales_mode))
+
+function toggleBrand(id) {
+  brandSelected.value = isBrandSelected(id) ? brandSelected.value.filter(x => x !== id) : [...brandSelected.value, id]
+}
+function toggleAllBrands() {
+  const ids = brandRows.value.map(b => b.id)
+  brandSelected.value = allBrandsSelected.value
+    ? brandSelected.value.filter(id => !ids.includes(id))
+    : [...new Set([...brandSelected.value, ...ids])]
+}
+
+async function afterBrandChange() {
+  brandSelected.value = []
+  await Promise.all([fetchBrands(), store.fetchSales()]) // jumlah product sales ikut ter-update
+}
+
+async function assignBrands(list) {
+  if (!list.length) return
+  const name = store.selectedSales.fullname
+  savingBrands.value = true
+  try {
+    const res = await productAssignmentServices.assignBrands({ brand_ids: list.map(b => b.id), sales_ids: [store.selectedSalesId] })
+    const added = res.data?.data?.products_added ?? 0
+    toast.success(`${list.length} brand di-assign ke ${name}${added ? ` (${added} product ditambahkan)` : ''}`)
+    await afterBrandChange()
+  } catch (e) {
+    toast.error(errMsg(e, 'Gagal assign brand'))
+  } finally {
+    savingBrands.value = false
+  }
+}
+
+async function unassignBrands(list) {
+  if (!list.length) return
+  const name = store.selectedSales.fullname
+  const isConfirmed = await confirm({
+    type:        'danger',
+    title:       'Lepas Brand dari Sales',
+    message:     list.length === 1 ? `Lepas brand ${list[0].name} dari ${name}?` : `Lepas ${list.length} brand dari ${name}?`,
+    detail:      `SEMUA product dari brand tersebut dilepas dari ${name} (termasuk yang di-assign satuan). ${name} tidak akan melihat product ini lagi di aplikasi mobile.`,
+    confirmText: 'Yes, Unassign',
+    cancelText:  'Cancel',
+  })
+  if (!isConfirmed) return
+
+  savingBrands.value = true
+  try {
+    const res = await productAssignmentServices.unassignBrands({ brand_ids: list.map(b => b.id), sales_ids: [store.selectedSalesId] })
+    toast.success(`${list.length} brand dilepas dari ${name} (${res.data?.data?.products_removed ?? 0} product)`)
+    await afterBrandChange()
+  } catch (e) {
+    toast.error(errMsg(e, 'Gagal melepas brand'))
+  } finally {
+    savingBrands.value = false
+  }
+}
+
+const otherHolders = b => (b.assigned_to || []).filter(h => h.id !== store.selectedSalesId)
+const selectedHold = b => (b.assigned_to || []).find(h => h.id === store.selectedSalesId)
 </script>
 
 <template>
@@ -352,6 +510,23 @@ const firstName = (name = '') => name.split(' ')[0] || name
     </div>
 
     <template v-else>
+
+      <!-- ── MODE: PER PRODUCT / PER BRAND ── -->
+      <div class="mode-bar">
+        <div class="mode-tabs" role="tablist">
+          <button class="mode-tab" :class="{ active: mode === 'product' }" role="tab" :aria-selected="mode === 'product'" @click="setMode('product')">
+            <font-awesome-icon icon="cube" /> Per Product
+          </button>
+          <button class="mode-tab" :class="{ active: mode === 'brand' }" role="tab" :aria-selected="mode === 'brand'" @click="setMode('brand')">
+            <font-awesome-icon icon="tags" /> Per Brand
+          </button>
+        </div>
+        <span v-if="mode === 'brand'" class="mode-hint">
+          Assign brand = {{ firstName(store.selectedSales.fullname) }} memegang <b>semua product</b> brand itu, termasuk product baru nanti.
+        </span>
+      </div>
+
+      <template v-if="mode === 'product'">
 
       <!-- ── CONTROLS ROW ── -->
       <div class="controls-card">
@@ -576,6 +751,185 @@ const firstName = (name = '') => name.split(' ')[0] || name
         </div>
       </div>
 
+      </template>
+
+      <!-- ════════ PER BRAND ════════ -->
+      <template v-else>
+
+        <!-- ── CONTROLS ROW (brand) ── -->
+        <div class="controls-card">
+          <div class="controls-row">
+            <div class="controls-left">
+              <div class="view-tabs" role="tablist">
+                <button
+                  v-for="opt in brandViewOptions"
+                  :key="opt.value"
+                  class="view-tab"
+                  :class="{ active: brandView === opt.value }"
+                  role="tab"
+                  :aria-selected="brandView === opt.value"
+                  @click="brandView = opt.value"
+                >{{ opt.label }}</button>
+              </div>
+              <span class="count-pill">{{ brandCounts.full }} brand penuh</span>
+              <span v-if="brandCounts.partial" class="count-pill pill-warn">{{ brandCounts.partial }} sebagian</span>
+            </div>
+
+            <div class="controls-right">
+              <div class="search-wrap">
+                <input
+                  v-model="brandSearch"
+                  type="text"
+                  placeholder="Cari brand..."
+                  class="search-input"
+                  @input="searchBrandWithDelay"
+                />
+                <button class="search-btn" @click="fetchBrands">
+                  <font-awesome-icon icon="magnifying-glass" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── BAR AKSI (brand dicentang) ── -->
+        <div v-if="brandSelected.length" class="selection-bar">
+          <span class="selection-text">
+            <strong>{{ brandSelected.length }}</strong> brand dipilih
+            <button class="btn-link" @click="brandSelected = []">Batalkan pilihan</button>
+          </span>
+          <div class="selection-actions">
+            <button
+              v-if="canAssign && brandsToAssign.length"
+              class="btn-toolbar btn-purple"
+              :disabled="savingBrands"
+              @click="assignBrands(brandsToAssign)"
+            >
+              <font-awesome-icon v-if="savingBrands" icon="spinner" spin />
+              <font-awesome-icon v-else icon="plus" />
+              Assign {{ brandsToAssign.length }} brand ke {{ firstName(store.selectedSales.fullname) }}
+            </button>
+            <button
+              v-if="canUnassign && brandsToUnassign.length"
+              class="btn-toolbar btn-red"
+              :disabled="savingBrands"
+              @click="unassignBrands(brandsToUnassign)"
+            >
+              <font-awesome-icon icon="trash-can" />
+              Lepas {{ brandsToUnassign.length }} brand dari {{ firstName(store.selectedSales.fullname) }}
+            </button>
+          </div>
+        </div>
+
+        <!-- ── TABLE BRAND ── -->
+        <div class="table-card flex-grow-1 overflow-auto mb-3">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:44px">
+                  <input
+                    type="checkbox"
+                    class="row-check"
+                    :checked="allBrandsSelected"
+                    :disabled="!brandRows.length"
+                    aria-label="Pilih semua brand"
+                    @change="toggleAllBrands"
+                  />
+                </th>
+                <th style="width:70px">NO.</th>
+                <th>Brand</th>
+                <th style="width:110px; text-align:right">Product</th>
+                <th>Status {{ firstName(store.selectedSales.fullname) }}</th>
+                <th>Sales lain</th>
+                <th style="width:100px; text-align:center">ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="loadingBrands">
+                <td colspan="7" class="td-center">
+                  <div style="display:flex; justify-content:center;"><div class="spinner-custom"></div></div>
+                </td>
+              </tr>
+
+              <tr v-else-if="!brandRows.length">
+                <td colspan="7" class="td-center">
+                  <div class="empty-state">
+                    <img
+                      src="https://cdn.dribbble.com/users/285475/screenshots/2083086/dribbble_1.gif"
+                      alt="No data found"
+                      class="empty-img"
+                    />
+                    <div class="empty-text">{{ brandEmptyText }}</div>
+                  </div>
+                </td>
+              </tr>
+
+              <template v-else>
+                <tr
+                  v-for="(b, index) in brandRows"
+                  :key="b.id"
+                  class="data-row"
+                  :class="{ 'row-selected': isBrandSelected(b.id) }"
+                >
+                  <td>
+                    <input type="checkbox" class="row-check" :checked="isBrandSelected(b.id)" :aria-label="`Pilih ${b.name}`" @change="toggleBrand(b.id)" />
+                  </td>
+                  <td class="td-no">{{ index + 1 }}.</td>
+                  <td class="td-name"><div class="product-name">{{ b.name }}</div></td>
+                  <td class="td-muted" style="text-align:right">{{ b.product_count }}</td>
+                  <td>
+                    <span v-if="b.selected_sales_mode === 'brand'" class="mode-chip full" title="Memegang brand penuh: product baru otomatis ikut">
+                      <font-awesome-icon icon="circle-check" /> Penuh
+                    </span>
+                    <span v-else-if="b.selected_sales_mode === 'partial'" class="mode-chip partial" title="Hanya sebagian product yang di-assign satuan. Assign brand untuk memegang semua.">
+                      Sebagian · {{ selectedHold(b)?.products_assigned ?? 0 }} / {{ b.product_count }}
+                    </span>
+                    <span v-else class="td-muted">Belum</span>
+                  </td>
+                  <td>
+                    <span v-if="!otherHolders(b).length" class="td-muted">-</span>
+                    <span
+                      v-for="h in otherHolders(b)"
+                      :key="h.id"
+                      class="sales-chip"
+                      :title="h.mode === 'brand' ? 'Brand penuh' : `Sebagian: ${h.products_assigned} product`"
+                    >{{ h.name }}<template v-if="h.mode === 'partial'"> ({{ h.products_assigned }})</template></span>
+                  </td>
+                  <td class="td-actions">
+                    <button
+                      v-if="b.selected_sales_mode !== 'brand' && canAssign"
+                      class="act-btn act-info"
+                      :title="b.selected_sales_mode === 'partial' ? `Jadikan brand penuh untuk ${store.selectedSales.fullname}` : `Assign ke ${store.selectedSales.fullname}`"
+                      :disabled="savingBrands"
+                      @click="assignBrands([b])"
+                    >
+                      <font-awesome-icon icon="plus" />
+                    </button>
+                    <button
+                      v-if="b.selected_sales_mode && canUnassign"
+                      class="act-btn act-delete"
+                      :title="`Lepas dari ${store.selectedSales.fullname}`"
+                      :disabled="savingBrands"
+                      @click="unassignBrands([b])"
+                    >
+                      <font-awesome-icon icon="trash-can" />
+                    </button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pagination-card">
+          <div></div>
+          <div class="page-badges">
+            <span class="page-badge">{{ brandRows.length }} BRAND DITAMPILKAN</span>
+            <span class="page-badge">TOTAL: {{ brands.length }}</span>
+          </div>
+        </div>
+      </template>
+
     </template>
   </div>
 </template>
@@ -649,6 +1003,18 @@ const firstName = (name = '') => name.split(' ')[0] || name
 .view-tab + .view-tab { border-left: 1px solid var(--border-main); }
 .view-tab:hover { color: #6366f1; }
 .view-tab.active { background: #6366f1; color: #fff; }
+
+/* ── MODE PER PRODUCT / PER BRAND ── */
+.mode-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.mode-tabs { display: inline-flex; gap: 6px; background: var(--bg-card); padding: 5px; border-radius: 10px; box-shadow: 0 1px 3px var(--shadow-color); }
+.mode-tab { display: inline-flex; align-items: center; gap: 7px; padding: 7px 16px; border: none; border-radius: 7px; background: transparent; color: var(--text-muted); font-size: 0.84rem; font-weight: 700; cursor: pointer; transition: all 0.15s; }
+.mode-tab:hover { color: #6366f1; }
+.mode-tab.active { background: #6366f1; color: #fff; }
+.mode-hint { font-size: 0.8rem; color: var(--text-muted); }
+.pill-warn { background: rgba(245,158,11,0.14); color: #b45309; }
+.mode-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 6px; font-size: 0.78rem; font-weight: 700; white-space: nowrap; }
+.mode-chip.full { background: rgba(34,197,94,0.12); color: #16a34a; }
+.mode-chip.partial { background: rgba(245,158,11,0.14); color: #b45309; }
 
 /* ── DROPDOWN ── */
 .drop-wrap { position: relative; }
