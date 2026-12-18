@@ -414,7 +414,15 @@ async function doCancel() {
 // Aturan sama dengan Buat Visit Plan satu per satu (customer harus dipegang sales, dll).
 // ════════════════════════════════════════════
 const VISIT_TYPES = ['Meeting', 'Presentation', 'Collection', 'Survey', 'Merchandising', 'Other']
-const IMPORT_HEADERS = ['Sales', 'Kode Customer', 'Nama Customer', 'Tanggal (YYYY-MM-DD)', 'Jam Mulai', 'Jam Selesai', 'Tipe Visit', 'Agenda']
+const AGENDA_TYPES = ['New Visit', 'Inquiry', 'Quotation', 'Sales Order', 'Delivery', 'Invoice', 'Stock Count']
+const TEMPLATE_AGENDAS = 3 // kolom agenda di template; boleh ditambah sendiri sampai 10 (Tipe Agenda 4, No. Referensi 4, ...)
+const agendaHeaders = n => [`Tipe Agenda ${n}`, `No. Referensi ${n}`, `Catatan Agenda ${n}`]
+const IMPORT_HEADERS = [
+  'Sales', 'Kode Customer', 'Nama Customer', 'Tanggal (YYYY-MM-DD)', 'Jam Mulai', 'Jam Selesai', 'Tipe Visit', 'Alamat', 'Kontak',
+  ...Array.from({ length: TEMPLATE_AGENDAS }, (_, i) => agendaHeaders(i + 1)).flat(),
+]
+const IMPORT_COLS = [{ wch: 22 }, { wch: 18 }, { wch: 30 }, { wch: 20 }, { wch: 10 }, { wch: 11 }, { wch: 13 }, { wch: 22 }, { wch: 20 },
+  ...Array.from({ length: TEMPLATE_AGENDAS }, () => [{ wch: 13 }, { wch: 20 }, { wch: 30 }]).flat()]
 
 const imp = ref({ open: false, step: 'pick', fileName: '', rows: [], result: null, loading: false, onlyErrors: false })
 const impFile = ref(null)
@@ -432,12 +440,14 @@ function closeImport() {
 function downloadTemplate() {
   const name = selectedSales.value?.name || ''
   const d1 = new Date(Date.now() + 86400000), d2 = new Date(Date.now() + 2 * 86400000)
+  const pad = arr => [...arr, ...Array(IMPORT_HEADERS.length - arr.length).fill('')]
   const ws = XLSX.utils.aoa_to_sheet([
     IMPORT_HEADERS,
-    [name, 'CUST-001', 'Nama customer (boleh dikosongkan bila Kode diisi)', store.ymd(d1), '09:00', '10:00', 'Meeting', 'Cek stok & tawarkan produk baru'],
-    [name, '', 'Toko Contoh', store.ymd(d2), '13:30', '', 'Collection', 'Tagih invoice jatuh tempo'],
+    pad([name, '', 'PT CONTOH SATU', store.ymd(d1), '09:00', '10:00', 'Meeting', '', '', 'New Visit', '', 'Cek stok & tawarkan produk baru']),
+    pad([name, 'CUST-JKP-000019', '', store.ymd(d2), '13:30', '', 'Collection', 'Nama cabang (kosong = Main address)', 'Nama kontak',
+      'Inquiry', 'MGP/IQ/2026/00120', 'Follow up inquiry', 'Invoice', 'MGP/INV/2026/00071', 'Tagih invoice']),
   ])
-  ws['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 34 }, { wch: 20 }, { wch: 10 }, { wch: 11 }, { wch: 14 }, { wch: 40 }]
+  ws['!cols'] = IMPORT_COLS
   const help = XLSX.utils.aoa_to_sheet([
     ['PETUNJUK UPLOAD VISIT PLAN'],
     ['- Satu baris = satu Visit Plan. Hapus 2 baris contoh sebelum upload.'],
@@ -446,10 +456,17 @@ function downloadTemplate() {
     ['- Tanggal: YYYY-MM-DD atau DD/MM/YYYY, harus tanggal ke depan.'],
     ['- Jam Mulai: HH:MM (kosong = 09:00). Jam Selesai boleh kosong.'],
     ['- Tipe Visit: salah satu dari daftar bawah (kosong = Meeting).'],
-    ['- Agenda: deskripsi agenda (New Visit), maks 300 karakter.'],
+    ['- Alamat: kosong = Main address. Diisi = nama / kode cabang customer.'],
+    ['- Kontak: kosong = tanpa kontak. Diisi = nama kontak customer (tidak ketemu = disimpan tanpa kontak). Kontak baru dibuat dari form biasa.'],
+    ['- Agenda: satu visit boleh banyak agenda (Tipe Agenda 1, 2, 3 ...). Agenda kosong dilewati. Tambah kolom sendiri bila perlu sampai 10 (Tipe Agenda 4, No. Referensi 4, Catatan Agenda 4).'],
+    ['- Tipe Agenda kosong = New Visit. Selain New Visit, No. Referensi wajib diisi (mis. MGP/IQ/2026/00120).'],
+    ['- No. Referensi harus ada di dokumen customer tsb (sama dengan daftar pilih nomor di form). Nomor yang tidak ditemukan = baris ditolak.'],
+    ['- Catatan agenda maks 300 karakter.'],
     ['- Visit ke customer yang sama di tanggal yang sama tidak bisa dobel.'],
     [],
     ['TIPE VISIT'], ...VISIT_TYPES.map(t => [t]),
+    [],
+    ['TIPE AGENDA'], ...AGENDA_TYPES.map(t => [t]),
     [],
     ['SALES (bisa dipilih)'], ...store.sales.map(s => [s.name]),
   ])
@@ -464,6 +481,14 @@ function downloadTemplate() {
 const headerKey = h => {
   const s = String(h || '').toLowerCase().trim()
   if (!s) return null
+  // Kolom agenda berulang: "Tipe Agenda 2", "No. Referensi 2", "Catatan Agenda 2" -> ag:2:field
+  const m = s.match(/(\d+)\s*$/)
+  const n = m ? Number(m[1]) : 1
+  if (s.includes('tipe agenda') || s.includes('jenis agenda')) return `ag:${n}:ref_type`
+  if (s.includes('referensi') || s.includes('no. ref') || s.includes('no ref') || s.includes('nomor dokumen')) return `ag:${n}:ref_number`
+  if (s.includes('catatan agenda') || (m && s.includes('agenda'))) return `ag:${n}:description`
+  if (s.includes('alamat') || s.includes('cabang')) return 'address'
+  if (s.includes('kontak') || s.includes('contact')) return 'contact'
   if (s.startsWith('sales')) return 'sales'
   if (s.includes('kode')) return 'customer_code'
   if (s.includes('customer') || s.includes('toko')) return 'customer'
@@ -510,11 +535,20 @@ async function onImportFile(e) {
     aoa.slice(1).forEach((line, i) => {
       if (!line.some(c => String(c ?? '').trim() !== '')) return // baris kosong
       const r = { row: i + 2 }
+      const ag = {}
       keys.forEach((k, j) => {
         if (!k) return
         const v = line[j]
+        if (k.startsWith('ag:')) {
+          const [, n, f] = k.split(':')
+          ;(ag[n] ||= {})[f] = String(v ?? '').trim()
+          return
+        }
         r[k] = k === 'date' ? cellDate(v) : (k === 'start' || k === 'end') ? cellTime(v) : String(v ?? '').trim()
       })
+      // Agenda berurutan (1, 2, 3 ...), yang kosong semua dilewati
+      r.agendas = Object.keys(ag).map(Number).sort((a, b) => a - b).map(n => ag[n])
+        .filter(a => a.ref_type || a.ref_number || a.description)
       rows.push(r)
     })
     if (!rows.length) return toast.error('Tidak ada baris data di file.')
@@ -553,14 +587,18 @@ function downloadErrors() {
   const src = new Map(imp.value.rows.map(r => [r.row, r]))
   const bad = (imp.value.result?.rows ?? []).filter(r => !r.ok)
   if (!bad.length) return
+  const maxAg = Math.max(TEMPLATE_AGENDAS, ...bad.map(r => src.get(r.row)?.agendas?.length || 0))
   const ws = XLSX.utils.aoa_to_sheet([
-    [...IMPORT_HEADERS, 'Keterangan (hapus kolom ini tidak wajib)'],
+    [...IMPORT_HEADERS.slice(0, 9), ...Array.from({ length: maxAg }, (_, i) => agendaHeaders(i + 1)).flat(), 'Keterangan (boleh dibiarkan)'],
     ...bad.map(r => {
       const o = src.get(r.row) || {}
-      return [o.sales || '', o.customer_code || '', o.customer || '', o.date || '', o.start || '', o.end || '', o.visit_type || '', o.description || '', `Baris ${r.row}: ${r.errors.join('; ')}`]
+      const ags = o.agendas?.length ? o.agendas : (o.description ? [{ description: o.description }] : [])
+      const agCells = Array.from({ length: maxAg }, (_, i) => [ags[i]?.ref_type || '', ags[i]?.ref_number || '', ags[i]?.description || '']).flat()
+      return [o.sales || '', o.customer_code || '', o.customer || '', o.date || '', o.start || '', o.end || '', o.visit_type || '',
+        o.address || '', o.contact || '', ...agCells, `Baris ${r.row}: ${r.errors.join('; ')}`]
     }),
   ])
-  ws['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 34 }, { wch: 20 }, { wch: 10 }, { wch: 11 }, { wch: 14 }, { wch: 40 }, { wch: 70 }]
+  ws['!cols'] = [...IMPORT_COLS.slice(0, 9), ...Array.from({ length: maxAg }, () => [{ wch: 13 }, { wch: 20 }, { wch: 30 }]).flat(), { wch: 70 }]
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, 'Visit Plan')
   XLSX.writeFile(wb, 'visit-plan-error.xlsx')
@@ -928,7 +966,7 @@ function downloadErrors() {
         </div>
         <div class="imp-table-wrap">
           <table class="imp-table">
-            <thead><tr><th>Baris</th><th>Status</th><th>Sales</th><th>Customer</th><th>Jadwal</th><th>Tipe</th><th>Agenda</th><th>Keterangan</th></tr></thead>
+            <thead><tr><th>Baris</th><th>Status</th><th>Sales</th><th>Customer</th><th>Jadwal</th><th>Tipe</th><th>Alamat / Kontak</th><th>Agenda</th><th>Keterangan</th></tr></thead>
             <tbody>
               <tr v-for="r in impRows" :key="r.row" :class="{ 'row-err': !r.ok }">
                 <td>{{ r.row }}</td>
@@ -941,13 +979,21 @@ function downloadErrors() {
                 <td>{{ r.customer || '-' }}<div v-if="r.customer_code" class="td-muted small">{{ r.customer_code }}</div></td>
                 <td class="nowrap">{{ r.planned_at || '-' }}<template v-if="r.end_at"> – {{ r.end_at }}</template></td>
                 <td>{{ r.visit_type || '-' }}</td>
-                <td class="small">{{ r.description || '-' }}</td>
+                <td class="small">{{ r.address || '-' }}<div v-if="r.contact" class="td-muted">{{ r.contact }}</div></td>
+                <td class="small">
+                  <div v-for="(a, i) in r.agendas || []" :key="i" class="imp-ag">
+                    <b>{{ a.type }}</b><template v-if="a.ref_number"> · {{ a.ref_number }}
+                      <font-awesome-icon v-if="a.linked" icon="circle-check" class="ok-i" title="Tertaut ke dokumen" /></template>
+                    <template v-if="a.description"> — {{ a.description }}</template>
+                  </div>
+                  <span v-if="!(r.agendas || []).length">-</span>
+                </td>
                 <td class="small">
                   <div v-for="(m, i) in r.errors" :key="'e' + i" class="err-t">{{ m }}</div>
                   <div v-for="(m, i) in r.warnings" :key="'w' + i" class="warn-t">{{ m }}</div>
                 </td>
               </tr>
-              <tr v-if="!impRows.length"><td colspan="8" class="td-muted" style="text-align:center">Tidak ada baris</td></tr>
+              <tr v-if="!impRows.length"><td colspan="9" class="td-muted" style="text-align:center">Tidak ada baris</td></tr>
             </tbody>
           </table>
         </div>
@@ -1124,5 +1170,7 @@ function downloadErrors() {
 .st.ok { background: rgba(34,197,94,0.12); color: #16a34a; }
 .st.bad { background: rgba(239,68,68,0.12); color: #dc2626; }
 .err-t { color: #dc2626; }
+.imp-ag + .imp-ag { margin-top: 3px; }
+.ok-i { color: #16a34a; font-size: 0.7rem; }
 .warn-t { color: #b45309; }
 </style>
