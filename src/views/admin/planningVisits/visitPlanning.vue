@@ -417,12 +417,7 @@ const VISIT_TYPES = ['Meeting', 'Presentation', 'Collection', 'Survey', 'Merchan
 const AGENDA_TYPES = ['New Visit', 'Inquiry', 'Quotation', 'Sales Order', 'Delivery', 'Invoice', 'Stock Count']
 const TEMPLATE_AGENDAS = 3 // kolom agenda di template; boleh ditambah sendiri sampai 10 (Tipe Agenda 4, No. Referensi 4, ...)
 const agendaHeaders = n => [`Tipe Agenda ${n}`, `No. Referensi ${n}`, `Catatan Agenda ${n}`]
-const IMPORT_HEADERS = [
-  'Sales', 'Kode Customer', 'Nama Customer', 'Tanggal (YYYY-MM-DD)', 'Jam Mulai', 'Jam Selesai', 'Tipe Visit', 'Alamat', 'Kontak',
-  ...Array.from({ length: TEMPLATE_AGENDAS }, (_, i) => agendaHeaders(i + 1)).flat(),
-]
-const IMPORT_COLS = [{ wch: 22 }, { wch: 18 }, { wch: 30 }, { wch: 20 }, { wch: 10 }, { wch: 11 }, { wch: 13 }, { wch: 22 }, { wch: 20 },
-  ...Array.from({ length: TEMPLATE_AGENDAS }, () => [{ wch: 13 }, { wch: 20 }, { wch: 30 }]).flat()]
+
 
 const imp = ref({ open: false, step: 'pick', fileName: '', rows: [], result: null, loading: false, onlyErrors: false })
 const impFile = ref(null)
@@ -436,45 +431,138 @@ function closeImport() {
   imp.value.open = false
 }
 
-// Template: sheet "Visit Plan" (contoh baris) + sheet "Petunjuk" (daftar sales & tipe visit)
-function downloadTemplate() {
-  const name = selectedSales.value?.name || ''
-  const d1 = new Date(Date.now() + 86400000), d2 = new Date(Date.now() + 2 * 86400000)
-  const pad = arr => [...arr, ...Array(IMPORT_HEADERS.length - arr.length).fill('')]
-  const ws = XLSX.utils.aoa_to_sheet([
-    IMPORT_HEADERS,
-    pad([name, '', 'PT CONTOH SATU', store.ymd(d1), '09:00', '10:00', 'Meeting', '', '', 'New Visit', '', 'Cek stok & tawarkan produk baru']),
-    pad([name, 'CUST-JKP-000019', '', store.ymd(d2), '13:30', '', 'Collection', 'Nama cabang (kosong = Main address)', 'Nama kontak',
-      'Inquiry', 'MGP/IQ/2026/00120', 'Follow up inquiry', 'Invoice', 'MGP/INV/2026/00071', 'Tagih invoice']),
-  ])
-  ws['!cols'] = IMPORT_COLS
-  const help = XLSX.utils.aoa_to_sheet([
-    ['PETUNJUK UPLOAD VISIT PLAN'],
-    ['- Satu baris = satu Visit Plan. Hapus 2 baris contoh sebelum upload.'],
-    ['- Sales: nama persis seperti di daftar bawah. Kosong = sales yang sedang dipilih di halaman.'],
-    ['- Customer: isi Kode Customer (disarankan) atau Nama Customer persis. Customer harus sudah di-assign ke sales tsb.'],
-    ['- Tanggal: YYYY-MM-DD atau DD/MM/YYYY, harus tanggal ke depan.'],
-    ['- Jam Mulai: HH:MM (kosong = 09:00). Jam Selesai boleh kosong.'],
-    ['- Tipe Visit: salah satu dari daftar bawah (kosong = Meeting).'],
-    ['- Alamat: kosong = Main address. Diisi = nama / kode cabang customer.'],
-    ['- Kontak: kosong = tanpa kontak. Diisi = nama kontak customer (tidak ketemu = disimpan tanpa kontak). Kontak baru dibuat dari form biasa.'],
-    ['- Agenda: satu visit boleh banyak agenda (Tipe Agenda 1, 2, 3 ...). Agenda kosong dilewati. Tambah kolom sendiri bila perlu sampai 10 (Tipe Agenda 4, No. Referensi 4, Catatan Agenda 4).'],
-    ['- Tipe Agenda kosong = New Visit. Selain New Visit, No. Referensi wajib diisi (mis. MGP/IQ/2026/00120).'],
-    ['- No. Referensi harus ada di dokumen customer tsb (sama dengan daftar pilih nomor di form). Nomor yang tidak ditemukan = baris ditolak.'],
-    ['- Catatan agenda maks 300 karakter.'],
-    ['- Visit ke customer yang sama di tanggal yang sama tidak bisa dobel.'],
-    [],
-    ['TIPE VISIT'], ...VISIT_TYPES.map(t => [t]),
-    [],
-    ['TIPE AGENDA'], ...AGENDA_TYPES.map(t => [t]),
-    [],
-    ['SALES (bisa dipilih)'], ...store.sales.map(s => [s.name]),
-  ])
-  help['!cols'] = [{ wch: 100 }]
-  const wb = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(wb, ws, 'Visit Plan')
-  XLSX.utils.book_append_sheet(wb, help, 'Petunjuk')
-  XLSX.writeFile(wb, 'template-upload-visit-plan.xlsx')
+// ── TEMPLATE EXCEL (ExcelJS, dimuat saat tombol diklik) ──
+// Header: merah = WAJIB, biru = opsional; baris 2 = keterangan (dilewati saat upload).
+// Dropdown: Customer (milik sales terpilih, "NAMA [KODE]"), Tipe Visit, Tipe Agenda, Sales.
+const TPL_ROWS = 500
+const tplColumns = () => [
+  { h: 'Customer *', req: true, w: 42, note: 'WAJIB · pilih dari daftar (atau ketik nama persis)' },
+  { h: 'Tanggal *', req: true, w: 14, note: 'WAJIB · YYYY-MM-DD, tanggal ke depan', date: true },
+  { h: 'Jam Mulai', w: 11, note: 'Opsional · HH:MM, kosong = 09:00', time: true },
+  { h: 'Jam Selesai', w: 11, note: 'Opsional · HH:MM', time: true },
+  { h: 'Tipe Visit', w: 15, note: 'Opsional · pilih, kosong = Meeting', list: 'visit' },
+  { h: 'Alamat', w: 24, note: 'Opsional · kosong = otomatis Main address customer' },
+  { h: 'Kontak', w: 20, note: 'Opsional · nama kontak customer' },
+  ...Array.from({ length: TEMPLATE_AGENDAS }, (_, i) => [
+    { h: `Tipe Agenda ${i + 1}`, w: 14, note: i ? 'Opsional · pilih' : 'Opsional · pilih, kosong = New Visit', list: 'agenda' },
+    { h: `No. Referensi ${i + 1}`, w: 21, note: 'Wajib bila Tipe Agenda bukan New Visit' },
+    { h: `Catatan Agenda ${i + 1}`, w: 30, note: 'Opsional · maks 300 karakter' },
+  ]).flat(),
+  { h: 'Sales', w: 22, note: `Opsional · kosong = ${selectedSales.value?.name || 'sales terpilih'}`, list: 'sales' },
+]
+const colLetter = n => { let s = ''; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s }
+
+const tplLoading = ref(false)
+async function downloadTemplate() {
+  tplLoading.value = true
+  try {
+    const [{ default: ExcelJS }, res] = await Promise.all([
+      import('exceljs'),
+      api.get('/mobile/visits/import/template-data', { params: { sales_id: store.salesId } }),
+    ])
+    const d = res.data?.data ?? {}
+    const lists = {
+      customer: d.customers ?? [],
+      visit: d.visit_types?.length ? d.visit_types : VISIT_TYPES,
+      agenda: d.ref_types?.length ? d.ref_types : AGENDA_TYPES,
+      sales: store.sales.map(x => x.name),
+    }
+    const cols = tplColumns()
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('Visit Plan', { views: [{ state: 'frozen', ySplit: 2 }] })
+
+    // Sheet daftar pilihan (disembunyikan) -- sumber dropdown
+    const ref = wb.addWorksheet('Daftar')
+    const listCol = { customer: 'A', visit: 'B', agenda: 'C', sales: 'D' }
+    ;[['Customer', lists.customer], ['Tipe Visit', lists.visit], ['Tipe Agenda', lists.agenda], ['Sales', lists.sales]].forEach(([h, arr], i) => {
+      ref.getCell(1, i + 1).value = h
+      arr.forEach((v, j) => { ref.getCell(j + 2, i + 1).value = v })
+    })
+    const rangeOf = k => `Daftar!$${listCol[k]}$2:$${listCol[k]}$${Math.max(2, lists[k].length + 1)}`
+
+    // Hari ini sebagai tanggal Excel (UTC tengah malam -> serial bulat)
+    const t0 = new Date()
+    const today = new Date(Date.UTC(t0.getFullYear(), t0.getMonth(), t0.getDate()))
+    ws.columns = cols.map(c => ({ width: c.w }))
+    cols.forEach((c, i) => {
+      const h = ws.getCell(1, i + 1)
+      h.value = c.h
+      h.font = { bold: true, color: { argb: c.req ? 'FFB91C1C' : 'FF3730A3' } }
+      h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: c.req ? 'FFFEE2E2' : 'FFE0E7FF' } }
+      h.alignment = { vertical: 'middle' }
+      const n = ws.getCell(2, i + 1)
+      n.value = c.note
+      n.font = { italic: true, size: 9, color: { argb: c.req ? 'FFB91C1C' : 'FF64748B' } }
+      n.alignment = { wrapText: true, vertical: 'top' }
+
+      const L = colLetter(i + 1)
+      const range = `${L}3:${L}${TPL_ROWS + 2}`
+      if (c.date) ws.getColumn(i + 1).numFmt = 'yyyy-mm-dd'
+      if (c.time) ws.getColumn(i + 1).numFmt = 'hh:mm'
+      ws.getCell(1, i + 1).numFmt = '@'
+      ws.getCell(2, i + 1).numFmt = '@'
+      const key = c.list || (i === 0 ? 'customer' : null)
+      if (key && lists[key].length) {
+        ws.dataValidations.add(range, {
+          type: 'list', allowBlank: true, formulae: [rangeOf(key)],
+          // Customer boleh diketik manual (nama persis) -> hanya peringatan
+          showErrorMessage: true, errorStyle: key === 'customer' ? 'warning' : 'stop',
+          errorTitle: c.h.replace(' *', ''), error: key === 'customer' ? 'Customer tidak ada di daftar sales ini. Lanjutkan?' : 'Pilih dari daftar.',
+        })
+      }
+      if (c.date) {
+        ws.dataValidations.add(range, {
+          type: 'date', operator: 'greaterThanOrEqual', allowBlank: true, formulae: [today],
+          showErrorMessage: true, errorTitle: 'Tanggal', error: 'Isi tanggal ke depan (YYYY-MM-DD).',
+        })
+      }
+    })
+    ws.getRow(2).height = 30
+    ref.state = 'hidden'
+
+    // Petunjuk
+    const help = wb.addWorksheet('Petunjuk')
+    help.getColumn(1).width = 110
+    ;[
+      'PETUNJUK UPLOAD VISIT PLAN',
+      '',
+      'Satu baris = satu Visit Plan. Isi mulai baris 3 (baris 2 = keterangan, biarkan saja).',
+      'Judul MERAH = WAJIB diisi. Judul BIRU = opsional.',
+      '',
+      `Customer *   : pilih dari dropdown (customer milik ${selectedSales.value?.name || 'sales terpilih'}). Bisa juga ketik nama persis.`,
+      'Tanggal *    : YYYY-MM-DD, harus tanggal ke depan.',
+      'Jam Mulai    : HH:MM, kosong = 09:00.   Jam Selesai: boleh kosong.',
+      'Tipe Visit   : pilih dari dropdown (sama dengan pilihan di web), kosong = Meeting.',
+      'Alamat       : kosong = otomatis Main address customer. Isi nama cabang hanya bila kunjungan ke cabang.',
+      'Kontak       : kosong = tanpa kontak. Diisi = nama kontak customer (tidak ketemu = disimpan tanpa kontak).',
+      'Agenda       : boleh lebih dari satu (Tipe Agenda 1, 2, 3). Agenda yang kosong dilewati.',
+      '               Tipe Agenda kosong = New Visit. Selain New Visit, No. Referensi WAJIB dan harus ada di dokumen customer.',
+      'Sales        : kosong = sales yang dipilih di halaman. Isi hanya bila satu file untuk beberapa sales',
+      '               (dropdown Customer hanya berisi customer sales yang dipilih saat download).',
+      '',
+      'Visit ke customer yang sama di tanggal yang sama tidak bisa dobel. Maksimal 500 baris per file.',
+      '',
+      'CONTOH',
+      'Customer: PT ANGGREK [CUST-JKP-000022] · Tanggal: 2026-12-19 · Jam Mulai: 09:00 · Tipe Visit: Meeting',
+      'Tipe Agenda 1: Inquiry · No. Referensi 1: MGP/IQ/2026/00120 · Catatan Agenda 1: Follow up inquiry',
+    ].forEach((t, i) => {
+      const c = help.getCell(i + 1, 1)
+      c.value = t
+      if (i === 0 || t === 'CONTOH') c.font = { bold: true }
+    })
+
+    const buf = await wb.xlsx.writeBuffer()
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
+    a.download = `template-visit-plan-${(selectedSales.value?.name || 'sales').replace(/\s+/g, '-').toLowerCase()}.xlsx`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  } catch (e) {
+    console.error('[VisitPlanning] template', e)
+    toast.error(apiErr(e, 'Gagal membuat template'))
+  } finally {
+    tplLoading.value = false
+  }
 }
 
 // Kolom dikenali dari judulnya (urutan bebas)
@@ -533,7 +621,9 @@ async function onImportFile(e) {
     }
     const rows = []
     aoa.slice(1).forEach((line, i) => {
-      if (!line.some(c => String(c ?? '').trim() !== '')) return // baris kosong
+      const filled = line.map(c => String(c ?? '').trim()).filter(Boolean)
+      if (!filled.length) return // baris kosong
+      if (filled.every(c => /^(wajib|opsional)/i.test(c))) return // baris keterangan template
       const r = { row: i + 2 }
       const ag = {}
       keys.forEach((k, j) => {
@@ -588,17 +678,20 @@ function downloadErrors() {
   const bad = (imp.value.result?.rows ?? []).filter(r => !r.ok)
   if (!bad.length) return
   const maxAg = Math.max(TEMPLATE_AGENDAS, ...bad.map(r => src.get(r.row)?.agendas?.length || 0))
+  const head = ['Customer', 'Kode Customer', 'Tanggal', 'Jam Mulai', 'Jam Selesai', 'Tipe Visit', 'Alamat', 'Kontak',
+    ...Array.from({ length: maxAg }, (_, i) => agendaHeaders(i + 1)).flat(), 'Sales', 'Keterangan (boleh dibiarkan)']
   const ws = XLSX.utils.aoa_to_sheet([
-    [...IMPORT_HEADERS.slice(0, 9), ...Array.from({ length: maxAg }, (_, i) => agendaHeaders(i + 1)).flat(), 'Keterangan (boleh dibiarkan)'],
+    head,
     ...bad.map(r => {
       const o = src.get(r.row) || {}
       const ags = o.agendas?.length ? o.agendas : (o.description ? [{ description: o.description }] : [])
       const agCells = Array.from({ length: maxAg }, (_, i) => [ags[i]?.ref_type || '', ags[i]?.ref_number || '', ags[i]?.description || '']).flat()
-      return [o.sales || '', o.customer_code || '', o.customer || '', o.date || '', o.start || '', o.end || '', o.visit_type || '',
-        o.address || '', o.contact || '', ...agCells, `Baris ${r.row}: ${r.errors.join('; ')}`]
+      return [o.customer || '', o.customer_code || '', o.date || '', o.start || '', o.end || '', o.visit_type || '',
+        o.address || '', o.contact || '', ...agCells, o.sales || '', `Baris ${r.row}: ${r.errors.join('; ')}`]
     }),
   ])
-  ws['!cols'] = [...IMPORT_COLS.slice(0, 9), ...Array.from({ length: maxAg }, () => [{ wch: 13 }, { wch: 20 }, { wch: 30 }]).flat(), { wch: 70 }]
+  ws['!cols'] = [{ wch: 40 }, { wch: 18 }, { wch: 12 }, { wch: 10 }, { wch: 11 }, { wch: 13 }, { wch: 22 }, { wch: 20 },
+    ...Array.from({ length: maxAg }, () => [{ wch: 13 }, { wch: 20 }, { wch: 30 }]).flat(), { wch: 22 }, { wch: 70 }]
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, 'Visit Plan')
   XLSX.writeFile(wb, 'visit-plan-error.xlsx')
@@ -938,11 +1031,14 @@ function downloadErrors() {
       <!-- 1. Pilih file -->
       <div v-if="imp.step === 'pick'" class="imp-pick">
         <p class="imp-text">
-          Isi file sesuai template: satu baris = satu Visit Plan. Kolom <b>Sales</b> boleh kosong untuk
-          <b>{{ selectedSales?.name }}</b>. Customer harus sudah di-assign ke sales tersebut.
+          Download template untuk <b>{{ selectedSales?.name }}</b>: dropdown Customer berisi customer milik sales ini,
+          Tipe Visit & Tipe Agenda sesuai pilihan di web. Judul <b class="req-t">merah = wajib</b>, biru = opsional.
+          Alamat kosong = otomatis Main address customer.
         </p>
         <div class="imp-actions">
-          <button class="btn-toolbar btn-outline-purple" @click="downloadTemplate"><font-awesome-icon icon="download" /> Download Template</button>
+          <button class="btn-toolbar btn-outline-purple" :disabled="tplLoading" @click="downloadTemplate">
+            <font-awesome-icon :icon="tplLoading ? 'spinner' : 'download'" :spin="tplLoading" /> Download Template
+          </button>
           <button class="btn-toolbar btn-purple" :disabled="imp.loading" @click="impFile?.click()">
             <font-awesome-icon :icon="imp.loading ? 'spinner' : 'upload'" :spin="imp.loading" /> {{ imp.loading ? 'Memeriksa...' : 'Pilih File Excel' }}
           </button>
@@ -1170,6 +1266,7 @@ function downloadErrors() {
 .st.ok { background: rgba(34,197,94,0.12); color: #16a34a; }
 .st.bad { background: rgba(239,68,68,0.12); color: #dc2626; }
 .err-t { color: #dc2626; }
+.req-t { color: #dc2626; }
 .imp-ag + .imp-ag { margin-top: 3px; }
 .ok-i { color: #16a34a; font-size: 0.7rem; }
 .warn-t { color: #b45309; }
