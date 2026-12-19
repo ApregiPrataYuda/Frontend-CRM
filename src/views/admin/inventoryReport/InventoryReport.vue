@@ -647,6 +647,16 @@ function exportCsv() {
           <div v-if="modal.data.location" class="td-muted small">Lokasi: {{ modal.data.location }}</div>
           <div v-if="modal.data.note" class="td-muted small">Catatan: {{ modal.data.note }}</div>
           <div v-if="modal.data.odoo_error" class="err-box">Error Odoo: {{ modal.data.odoo_error }}</div>
+          <template v-if="modal.data.photos?.length">
+            <div class="detail-title">Foto ({{ modal.data.photos.length }})</div>
+            <div class="photo-grid">
+              <a v-for="p in modal.data.photos" :key="p.id" :href="p.image_url" target="_blank" rel="noopener" class="photo-item">
+                <img :src="p.image_url" :alt="p.name" loading="lazy" />
+                <span>{{ p.note || p.name }}</span>
+              </a>
+            </div>
+          </template>
+          <div v-else class="td-muted small" style="margin-top:6px">Tidak ada foto.</div>
           <div class="detail-title">Hasil hitung</div>
           <table class="sub-table">
             <thead><tr>
@@ -794,6 +804,9 @@ function exportCsv() {
 .detail-stats > div { display: flex; flex-direction: column; font-size: 0.72rem; color: var(--text-muted); }
 .detail-stats b { font-size: 0.95rem; color: var(--text-primary); }
 .detail-links { margin-left: auto; }
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.photo-item { display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: var(--text-primary); font-size: 0.74rem; }
+.photo-item img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-main); background: var(--bg-input); }
 .err-box { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(239,68,68,0.08); color: #b91c1c; font-size: 0.78rem; }
 .sub-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
 .sub-table th { text-align: left; padding: 6px 8px; font-size: 0.68rem; text-transform: uppercase; color: var(--text-muted); border-bottom: 1px solid var(--border-main); white-space: nowrap; }
